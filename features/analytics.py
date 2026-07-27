@@ -1,48 +1,31 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import pandas as pd
 
 from core.pandascore import Match
+from features.query_agent import CHINA_TZ
 
 
-@dataclass(frozen=True)
-class Summary:
-    total: int
-    active: int
-    leagues: int
-    teams: int
-
-
-def build_summary(matches: list[Match]) -> Summary:
-    return Summary(
-        total=len(matches),
-        active=sum(match.status in {"running", "not_started"} for match in matches),
-        leagues=len({match.league for match in matches if match.league}),
-        teams=len(
-            {
-                team
-                for match in matches
-                for team in (match.home_team, match.away_team)
-                if team and team != "TBD"
-            }
-        ),
-    )
+STATUS_NAMES = {
+    "running": "进行中",
+    "not_started": "未开始",
+    "finished": "已结束",
+}
 
 
 def matches_to_frame(matches: list[Match]) -> pd.DataFrame:
-    rows = [
-        {
-            "时间": match.begin_at.astimezone().strftime("%Y-%m-%d %H:%M"),
-            "游戏": match.game,
-            "赛事": match.league,
-            "主队": match.home_team,
-            "客队": match.away_team,
-            "比分": match.score or "—",
-            "状态": match.status,
-            "来源链接": match.url or "",
-        }
-        for match in matches
-    ]
-    return pd.DataFrame(rows)
+    return pd.DataFrame(
+        [
+            {
+                "北京时间": match.begin_at.astimezone(CHINA_TZ).strftime("%Y-%m-%d %H:%M"),
+                "游戏": match.game,
+                "赛事": match.league,
+                "对阵": match.opponents,
+                "比分": match.score or "—",
+                "状态": STATUS_NAMES.get(match.status, match.status),
+                "赛制": f"BO{match.best_of}" if match.best_of else "—",
+                "直播地址": match.stream_url or "",
+            }
+            for match in matches
+        ]
+    )

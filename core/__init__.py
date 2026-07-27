@@ -1,1 +1,1 @@
-"""Data clients for ArenaSchedule."""
+"""ArenaSchedule data clients."""

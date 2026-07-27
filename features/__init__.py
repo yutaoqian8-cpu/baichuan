@@ -1,1 +1,1 @@
-"""Presentation and analysis helpers for ArenaSchedule."""
+"""ArenaSchedule query and presentation helpers."""

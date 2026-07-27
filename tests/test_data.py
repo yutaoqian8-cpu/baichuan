@@ -1,48 +1,51 @@
-from datetime import timezone
+from datetime import datetime, timezone
 
-from core.pandascore import _parse_opendota, _parse_pandascore
-from features.analytics import build_summary
-
-
-def test_parse_opendota_match():
-    match = _parse_opendota(
-        {
-            "match_id": 123,
-            "start_time": 1_700_000_000,
-            "radiant_name": "Alpha",
-            "dire_name": "Beta",
-            "radiant_score": 2,
-            "dire_score": 1,
-            "league_name": "Test League",
-        }
-    )
-    assert match is not None
-    assert match.score == "2 : 1"
-    assert match.begin_at.tzinfo == timezone.utc
-    assert match.url.endswith("/123")
+from core.pandascore import _parse_match
+from features.query_agent import query_matches, understand_query
 
 
-def test_parse_pandascore_and_summary():
-    match = _parse_pandascore(
+def sample_match(game: str = "英雄联盟"):
+    return _parse_match(
         {
             "id": 7,
-            "begin_at": "2026-07-27T12:00:00Z",
-            "status": "running",
-            "videogame": {"name": "League of Legends"},
+            "begin_at": "2026-07-28T12:00:00Z",
+            "status": "not_started",
             "league": {"name": "LPL"},
-            "serie": {"full_name": "Summer"},
+            "serie": {"full_name": "2026 Summer"},
             "tournament": {"name": "Regular Season"},
             "opponents": [
                 {"opponent": {"id": 1, "name": "BLG"}},
                 {"opponent": {"id": 2, "name": "TES"}},
             ],
-            "results": [
-                {"team_id": 1, "score": 1},
-                {"team_id": 2, "score": 0},
-            ],
-        }
+            "results": [],
+            "number_of_games": 3,
+        },
+        game,
+        "not_started",
     )
+
+
+def test_parse_match():
+    match = sample_match()
     assert match is not None
     assert match.opponents == "BLG vs TES"
-    assert match.league == "LPL · Summer · Regular Season"
-    assert build_summary([match]).active == 1
+    assert match.league == "LPL · 2026 Summer · Regular Season"
+    assert match.best_of == 3
+    assert match.begin_at.tzinfo == timezone.utc
+
+
+def test_natural_language_query():
+    match = sample_match()
+    assert match is not None
+    now = datetime(2026, 7, 28, 8, 0, tzinfo=timezone.utc)
+    intent = understand_query("查一下今天 BLG 的 LOL 比赛", now=now)
+    assert intent.games == frozenset({"英雄联盟"})
+    assert intent.keyword == "BLG"
+    assert query_matches([match], intent) == [match]
+
+
+def test_query_filters_wrong_game():
+    match = sample_match()
+    assert match is not None
+    intent = understand_query("CS2")
+    assert query_matches([match], intent) == []

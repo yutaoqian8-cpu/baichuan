@@ -1,43 +1,47 @@
-# ArenaSchedule v3.0
+# ArenaSchedule v4
 
-一个使用真实 API 数据的电竞比赛查询与数据分析面板。
+一个查询 **CS2、Valorant 和英雄联盟**真实职业赛事的 Streamlit 智能助手。
 
-## 数据来源
+## 能做什么
 
-- **OpenDota**：默认数据源，无需 API Key，提供最近的 Dota 2 职业赛果。
-- **PandaScore**：可选数据源。配置 Token 后自动启用，覆盖 League of Legends、
-  Valorant、CS2、Dota 2 等项目。
+- 从 PandaScore 查询真实的进行中、未开始和已结束赛事
+- 支持中文自然语言查询，例如：
+  - `明天有哪些 Valorant 比赛`
+  - `查 BLG 最近的比赛`
+  - `今天 CS2 直播`
+- 展示北京时间、联赛、对阵、比分、BO 赛制和直播链接
+- 五分钟缓存、手动刷新、CSV 导出
+- 不使用模拟数据；接口失败时明确报错
 
-页面会显示数据源和抓取时间；接口失败时展示错误，不使用虚构比赛兜底。
+## 获取数据 Token
+
+前往 <https://www.pandascore.co/> 注册并复制 API Token。免费方案可以查询基础赛程和赛果。
 
 ## 本地运行
 
 ```bash
 python -m venv .venv
-# Windows: .venv\Scripts\activate
-# macOS/Linux: source .venv/bin/activate
+.venv\Scripts\activate
 pip install -r requirements.txt
+copy .streamlit\secrets.toml.example .streamlit\secrets.toml
 streamlit run app.py
 ```
 
-可选：复制 `.streamlit/secrets.toml.example` 为 `.streamlit/secrets.toml`，
-并填入 PandaScore Token：
+然后在 `.streamlit/secrets.toml` 中填入真实 Token。
+
+## 部署到 Streamlit Cloud
+
+1. 把本目录中的全部文件上传到 GitHub 仓库根目录。
+2. 打开 <https://share.streamlit.io/>，选择仓库、`main` 分支和 `app.py`。
+3. 在应用的 **Settings → Secrets** 中填写：
 
 ```toml
-PANDASCORE_TOKEN = "your-token"
+PANDASCORE_TOKEN = "你的Token"
 ```
 
-也可使用环境变量 `PANDASCORE_TOKEN`。
+4. 保存并重新启动应用。
 
-## 功能
-
-- 战队、游戏、赛事筛选
-- 比赛状态、时间、比分与来源详情
-- 基于当前真实数据生成的统计摘要与日报
-- 赛事活跃度图表
-- 明细 CSV 导出
-- 五分钟缓存与手动刷新
-- API 超时、异常与空结果处理
+请勿把真实 `.streamlit/secrets.toml` 上传到 GitHub；`.gitignore` 已排除该文件。
 
 ## 测试
 
