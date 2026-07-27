@@ -493,6 +493,8 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+st.sidebar.caption("ArenaSchedule 2.0 · AI电竞赛事运营助手")
+
 settings = Settings.from_env()
 
 st.markdown(
