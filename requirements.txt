@@ -1,7 +1,5 @@
-streamlit>=1.40,<2
-openai>=1.70,<2
-requests>=2.31,<3
-python-dotenv>=1.0,<2
-tzdata>=2025.1
+streamlit>=1.40
+openai>=1.70
+requests>=2.31
 pandas>=2.0
 matplotlib>=3.8
