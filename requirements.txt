@@ -1,5 +1,4 @@
-streamlit>=1.40
-openai>=1.70
-requests>=2.31
-pandas>=2.0
-matplotlib>=3.8
+streamlit>=1.40,<2
+requests>=2.31,<3
+pandas>=2.0,<3
+pytest>=8,<9
