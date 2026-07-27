@@ -61,7 +61,7 @@ def match_card(match: Match) -> None:
 
 
 st.title("🎮 ArenaSchedule")
-st.caption("CS2 · Valorant · 英雄联盟｜真实赛程、实时状态与赛果查询")
+st.caption("CS2 · VCT · LPL/LCK/LEC/LCS｜顶级赛事、实时状态与赛果查询")
 
 token = read_secret("PANDASCORE_TOKEN")
 with st.sidebar:
@@ -99,7 +99,11 @@ except DataSourceError as exc:
     st.info("请检查 Token 是否有效，或稍后点击“立即刷新真实数据”。")
     st.stop()
 
-st.success(f"已连接 PandaScore · 共取得 {len(matches)} 场真实赛事 · {fetched_at} 更新")
+st.success(f"已连接 PandaScore · 共取得 {len(matches)} 场主流真实赛事 · {fetched_at} 更新")
+st.caption(
+    "收录范围：LoL 四大联赛及国际赛；Valorant VCT 主赛；"
+    "CS2 Major、IEM、ESL、BLAST、PGL 等顶级赛事。"
+)
 
 st.subheader("🤖 智能查询助手")
 st.caption("可以输入：明天有哪些 Valorant 比赛｜查 BLG 最近的比赛｜今天 CS2 直播")

@@ -11,6 +11,11 @@
   - `今天 CS2 直播`
 - 展示北京时间、联赛、对阵、比分、BO 赛制和直播链接
 - 五分钟缓存、手动刷新、CSV 导出
+- 自动翻页抓取每个游戏/状态最多 300 场，并识别 BLG、LPL、LCK、LEC、LCS 等常用缩写
+- 默认只收录主流赛事：
+  - 英雄联盟：LPL、LCK、LEC、LCS、MSI、全球总决赛、First Stand
+  - Valorant：VCT 各赛区、Kickoff、Masters、Champions
+  - CS2：Major、IEM、ESL、BLAST、PGL、StarLadder、EWC 等
 - 不使用模拟数据；接口失败时明确报错
 
 ## 获取数据 Token

@@ -30,6 +30,28 @@ NOISE_WORDS = (
     "有吗",
     "一下",
 )
+SEARCH_ALIASES = {
+    # Major LoL leagues. Providers sometimes return the acronym and sometimes
+    # the expanded English name.
+    "lpl": ("lpl", "league of legends pro league"),
+    "lck": ("lck", "league of legends champions korea", "champions korea"),
+    "lec": ("lec", "league of legends emea championship"),
+    "lcs": ("lcs", "league championship series"),
+    # Common team abbreviations whose letters are not contained in the full name.
+    "blg": ("blg", "bilibili gaming"),
+    "tes": ("tes", "top esports"),
+    "jdg": ("jdg", "jd gaming", "beijing jdg esports"),
+    "wbg": ("wbg", "weibo gaming"),
+    "edg": ("edg", "edward gaming"),
+    "lng": ("lng", "suzhou lng esports"),
+    "nip": ("nip", "ninjas in pyjamas"),
+    "tt": ("tt", "thunder talk gaming"),
+    "we": ("team we", "xi'an team we"),
+    "gen": ("gen.g", "geng", "gen g"),
+    "hle": ("hle", "hanwha life esports"),
+    "dk": ("dplus kia",),
+    "bro": ("brion", "hanjin brion"),
+}
 
 
 @dataclass(frozen=True)
@@ -136,7 +158,6 @@ def understand_query(text: str, now: datetime | None = None) -> QueryIntent:
 
 
 def query_matches(matches: list[Match], intent: QueryIntent) -> list[Match]:
-    keyword = intent.keyword.casefold()
     result = []
     for match in matches:
         local_time = match.begin_at.astimezone(CHINA_TZ)
@@ -149,7 +170,7 @@ def query_matches(matches: list[Match], intent: QueryIntent) -> list[Match]:
         if intent.end and local_time >= intent.end:
             continue
         haystack = f"{match.home_team} {match.away_team} {match.league}".casefold()
-        if keyword and keyword not in haystack:
+        if intent.keyword and not _matches_keyword(intent.keyword, haystack):
             continue
         result.append(match)
 
@@ -163,3 +184,13 @@ def query_matches(matches: list[Match], intent: QueryIntent) -> list[Match]:
             else -match.begin_at.timestamp(),
         ),
     )
+
+
+def _matches_keyword(keyword: str, haystack: str) -> bool:
+    """Match every query term, expanding common team and league aliases."""
+    terms = [term for term in re.split(r"\s+", keyword.casefold()) if term]
+    for term in terms:
+        candidates = SEARCH_ALIASES.get(term, (term,))
+        if not any(candidate in haystack for candidate in candidates):
+            return False
+    return True

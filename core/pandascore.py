@@ -9,6 +9,8 @@ import requests
 
 PANDASCORE_API = "https://api.pandascore.co"
 DEFAULT_TIMEOUT = 20
+PAGE_SIZE = 100
+MAX_PAGES_PER_ENDPOINT = 3
 GAME_ENDPOINTS = {
     "CS2": "csgo",
     "Valorant": "valorant",
@@ -18,6 +20,63 @@ STATUS_ENDPOINTS = {
     "running": "running",
     "not_started": "upcoming",
     "finished": "past",
+}
+MAINSTREAM_ALLOWLIST = {
+    "英雄联盟": (
+        "lpl",
+        "league of legends pro league",
+        "lck",
+        "champions korea",
+        "lec",
+        "emea championship",
+        "lcs",
+        "league championship series",
+        "mid-season invitational",
+        "msi",
+        "world championship",
+        "worlds",
+        "first stand",
+    ),
+    "Valorant": (
+        "valorant champions tour",
+        "vct",
+        "valorant masters",
+        "valorant champions",
+    ),
+    "CS2": (
+        "major",
+        "intel extreme masters",
+        "iem",
+        "esl pro league",
+        "esl",
+        "blast",
+        "pgl",
+        "starladder",
+        "star ladder",
+        "esports world cup",
+        "ewc",
+    ),
+}
+MAINSTREAM_BLOCKLIST = {
+    "英雄联盟": (
+        "challenger",
+        "academy",
+        "development",
+        "ldl",
+        "emea masters",
+    ),
+    "Valorant": (
+        "challengers",
+        "game changers",
+        "ascension",
+        "collegiate",
+        "academy",
+    ),
+    "CS2": (
+        "academy",
+        "regional",
+        "open qualifier",
+    ),
 }
 
 
@@ -88,7 +147,7 @@ class EsportsDataClient:
                         match = _parse_match(raw, game_name, normalized_status)
                     except (KeyError, TypeError, ValueError):
                         continue
-                    if match is not None:
+                    if match is not None and is_mainstream_match(match):
                         matches[match.id] = match
 
         if not matches:
@@ -102,16 +161,45 @@ class EsportsDataClient:
         self, game_endpoint: str, status_endpoint: str
     ) -> list[dict[str, Any]]:
         sort = "-begin_at" if status_endpoint == "past" else "begin_at"
-        response = self.session.get(
-            f"{PANDASCORE_API}/{game_endpoint}/matches/{status_endpoint}",
-            params={"sort": sort, "per_page": 50},
-            timeout=self.timeout,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, list):
-            raise ValueError("PandaScore 返回了非列表数据")
-        return payload
+        collected: list[dict[str, Any]] = []
+        for page_number in range(1, MAX_PAGES_PER_ENDPOINT + 1):
+            try:
+                response = self.session.get(
+                    f"{PANDASCORE_API}/{game_endpoint}/matches/{status_endpoint}",
+                    params={
+                        "sort": sort,
+                        "page[size]": PAGE_SIZE,
+                        "page[number]": page_number,
+                    },
+                    timeout=self.timeout,
+                )
+                response.raise_for_status()
+            except requests.RequestException:
+                if not collected:
+                    raise
+                break
+
+            payload = response.json()
+            if not isinstance(payload, list):
+                raise ValueError("PandaScore 返回了非列表数据")
+            collected.extend(payload)
+
+            # PandaScore exposes a rel="next" link when more pages exist.
+            # The length check also supports test doubles and proxy responses.
+            if len(payload) < PAGE_SIZE or "next" not in response.links:
+                break
+
+        return collected
+
+
+def is_mainstream_match(match: Match) -> bool:
+    """Keep only top-tier circuits and international events."""
+    competition = match.league.casefold()
+    blocked = MAINSTREAM_BLOCKLIST.get(match.game, ())
+    if any(term in competition for term in blocked):
+        return False
+    allowed = MAINSTREAM_ALLOWLIST.get(match.game, ())
+    return any(term in competition for term in allowed)
 
 
 def _parse_datetime(value: Any) -> datetime:
