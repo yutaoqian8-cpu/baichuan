@@ -6,7 +6,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
-
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 PANDASCORE_API = "https://api.pandascore.co"
 DEFAULT_TIMEOUT = 20
@@ -92,6 +93,10 @@ MAINSTREAM_BLOCKLIST = {
 class DataSourceError(RuntimeError):
     """Raised when PandaScore cannot provide usable real match data."""
 
+    def __init__(self, message: str, *, code: str = "unavailable") -> None:
+        super().__init__(message)
+        self.code = code
+
 
 @dataclass(frozen=True)
 class Match:
@@ -132,8 +137,9 @@ class EsportsDataClient:
         if timeout <= 0:
             raise ValueError("timeout 必须大于 0")
         self.token = token.strip()
-        self.session = session or requests.Session()
+        self.session = session or _build_session()
         self.timeout = timeout
+        self.warnings: tuple[str, ...] = ()
         self.session.headers.update(
             {
                 "Authorization": f"Bearer {self.token}",
@@ -164,24 +170,31 @@ class EsportsDataClient:
         if not matches:
             detail = "；".join(errors[:3])
             suffix = f"（{detail}）" if detail else ""
-            raise DataSourceError(f"没有取得可用赛事，请检查 Token 或稍后重试{suffix}")
+            code = _classify_error_code(errors)
+            message = {
+                "unauthorized": "PandaScore Token 无效或没有访问权限",
+                "rate_limited": "PandaScore 请求次数已达上限，请稍后重试",
+                "network": "暂时无法连接 PandaScore，请检查网络",
+            }.get(code, "没有取得可用赛事，请稍后重试")
+            raise DataSourceError(f"{message}{suffix}", code=code)
+
+        self.warnings = tuple(errors)
 
         return sorted(matches.values(), key=lambda item: item.begin_at)
 
-    def _get_matches(
-        self, game_endpoint: str, status_endpoint: str
-    ) -> list[dict[str, Any]]:
+    def _get_matches(self, game_endpoint: str, status_endpoint: str) -> list[dict[str, Any]]:
         sort = "-begin_at" if status_endpoint == "past" else "begin_at"
         collected: list[dict[str, Any]] = []
         for page_number in range(1, MAX_PAGES_PER_ENDPOINT + 1):
+            params: dict[str, str | int] = {
+                "sort": sort,
+                "page[size]": PAGE_SIZE,
+                "page[number]": page_number,
+            }
             try:
                 response = self.session.get(
                     f"{PANDASCORE_API}/{game_endpoint}/matches/{status_endpoint}",
-                    params={
-                        "sort": sort,
-                        "page[size]": PAGE_SIZE,
-                        "page[number]": page_number,
-                    },
+                    params=params,
                     timeout=self.timeout,
                 )
                 response.raise_for_status()
@@ -201,6 +214,34 @@ class EsportsDataClient:
                 break
 
         return collected
+
+
+def _build_session() -> requests.Session:
+    session = requests.Session()
+    retry = Retry(
+        total=2,
+        connect=2,
+        read=2,
+        status=2,
+        backoff_factor=0.5,
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=frozenset({"GET"}),
+        respect_retry_after_header=True,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    return session
+
+
+def _classify_error_code(errors: list[str]) -> str:
+    combined = " ".join(errors).casefold()
+    if "401" in combined or "403" in combined:
+        return "unauthorized"
+    if "429" in combined or "rate limit" in combined:
+        return "rate_limited"
+    if any(term in combined for term in ("connection", "timeout", "dns", "proxy")):
+        return "network"
+    return "unavailable"
 
 
 def is_mainstream_match(match: Match) -> bool:
@@ -248,9 +289,7 @@ def _is_safe_web_url(value: Any) -> bool:
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
-def _parse_match(
-    raw: dict[str, Any], game_name: str, fallback_status: str
-) -> Match | None:
+def _parse_match(raw: dict[str, Any], game_name: str, fallback_status: str) -> Match | None:
     match_id = raw.get("id")
     if match_id is None:
         return None

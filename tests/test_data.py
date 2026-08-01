@@ -1,9 +1,13 @@
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from core.agent import ArenaScheduleAgent
-from core.pandascore import EsportsDataClient, is_mainstream_match, _parse_match
+from core.entities import EntityIndex
+from core.pandascore import EsportsDataClient, _parse_match, is_mainstream_match
+from core.storage import MatchCache
+from features.calendar_export import matches_to_ics
 from features.query_agent import query_matches, understand_query
 
 
@@ -34,13 +38,13 @@ def test_parse_match():
     assert match.opponents == "BLG vs TES"
     assert match.league == "LPL · 2026 Summer · Regular Season"
     assert match.best_of == 3
-    assert match.begin_at.tzinfo == timezone.utc
+    assert match.begin_at.tzinfo == UTC
 
 
 def test_natural_language_query():
     match = sample_match()
     assert match is not None
-    now = datetime(2026, 7, 28, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 28, 8, 0, tzinfo=UTC)
     intent = understand_query("查一下今天 BLG 的 LOL 比赛", now=now)
     assert intent.games == frozenset({"英雄联盟"})
     assert intent.keyword == "BLG"
@@ -76,7 +80,7 @@ def test_query_understands_recent_chinese_count():
 
 
 def test_query_understands_absolute_date():
-    now = datetime(2026, 7, 28, 8, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 28, 8, 0, tzinfo=UTC)
     intent = understand_query("8月3日 LPL 赛程", now=now)
     assert intent.start is not None
     assert intent.start.isoformat() == "2026-08-03T00:00:00+08:00"
@@ -180,12 +184,77 @@ def test_agent_explains_keyword_miss():
     assert response.suggestions
 
 
+def test_dynamic_entity_index_corrects_typo():
+    match = sample_match()
+    assert match is not None
+    full_name = replace(match, home_team="Bilibili Gaming")
+    resolution = EntityIndex([full_name]).resolve("Bilibilii")
+    assert resolution.aliases["bilibilii"] == ("Bilibili Gaming",)
+    assert resolution.corrected_terms == ("Bilibilii → Bilibili Gaming",)
+
+
+def test_entity_ambiguity_is_narrowed_by_game():
+    match = sample_match()
+    assert match is not None
+    cs2 = replace(match, game="CS2", home_team="Phoenix")
+    valorant = replace(match, game="Valorant", home_team="Phoenix")
+    resolution = EntityIndex([cs2, valorant]).resolve("Phoenix", games=frozenset({"CS2"}))
+    assert not resolution.ambiguous
+    assert resolution.aliases["phoenix"] == ("Phoenix",)
+
+
+def test_agent_keeps_context_across_follow_up():
+    match = sample_match()
+    assert match is not None
+    finished = replace(match, id="8", status="finished", home_score=2, away_score=1)
+    agent = ArenaScheduleAgent()
+    first = agent.answer("查 BLG 比赛", [match, finished])
+    second = agent.answer("只看赢了的", [match, finished], context=first.context)
+    assert [item.id for item in second.matches] == ["8"]
+    assert second.intent.keyword == "BLG"
+    assert second.intent.outcome == "win"
+
+
+def test_agent_requests_clarification_for_invalid_date():
+    response = ArenaScheduleAgent().answer("2月30日 LPL 比赛", [])
+    assert response.clarification is not None
+    assert response.confidence < 0.5
+
+
+def test_favorite_team_increases_relevance():
+    match = sample_match()
+    assert match is not None
+    other = replace(match, id="8", home_team="GEN", away_team="T1")
+    intent = understand_query("英雄联盟比赛")
+    ordered = query_matches([other, match], intent, favorite_teams=("BLG",))
+    assert ordered[0].home_team == "BLG"
+
+
+def test_match_cache_round_trip(tmp_path):
+    match = sample_match()
+    assert match is not None
+    now = datetime(2026, 7, 28, 8, 0, tzinfo=UTC)
+    cache = MatchCache(tmp_path / "matches.json", fresh_for=timedelta(minutes=30))
+    cache.save([match], now)
+    snapshot = cache.load(now + timedelta(minutes=10))
+    assert snapshot is not None
+    assert snapshot.matches == (match,)
+    assert not snapshot.stale
+
+
+def test_calendar_export_contains_reminder():
+    match = sample_match()
+    assert match is not None
+    calendar = matches_to_ics([match]).decode("utf-8")
+    assert "BEGIN:VCALENDAR" in calendar
+    assert "TRIGGER:-PT15M" in calendar
+    assert "BLG vs TES" in calendar
+
+
 def test_mainstream_lol_scope_excludes_local_leagues():
     lpl_match = sample_match()
     assert lpl_match is not None
-    local_match = lpl_match.__class__(
-        **{**lpl_match.__dict__, "league": "Prime League · Summer"}
-    )
+    local_match = lpl_match.__class__(**{**lpl_match.__dict__, "league": "Prime League · Summer"})
     assert is_mainstream_match(lpl_match)
     assert not is_mainstream_match(local_match)
 
@@ -206,11 +275,7 @@ def test_vct_scope_excludes_challengers():
 def test_mainstream_cs2_scope():
     match = sample_match("CS2")
     assert match is not None
-    major_match = match.__class__(
-        **{**match.__dict__, "league": "PGL Major · Playoffs"}
-    )
-    local_match = match.__class__(
-        **{**match.__dict__, "league": "Local Weekend Cup"}
-    )
+    major_match = match.__class__(**{**match.__dict__, "league": "PGL Major · Playoffs"})
+    local_match = match.__class__(**{**match.__dict__, "league": "Local Weekend Cup"})
     assert is_mainstream_match(major_match)
     assert not is_mainstream_match(local_match)

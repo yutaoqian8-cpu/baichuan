@@ -27,12 +27,8 @@ def build_daily_report(matches: list[Match], source: str) -> str:
         "## 今日电竞数据简报",
         "",
         f"- 当前结果包含 **{len(matches)}** 场比赛、**{len(leagues)}** 个赛事。",
-        f"- 最活跃赛事：**{leagues.most_common(1)[0][0]}**"
-        if leagues
-        else "- 暂无赛事分类。",
-        f"- 出现频率最高的战队：**{teams.most_common(1)[0][0]}**"
-        if teams
-        else "- 暂无战队统计。",
+        f"- 最活跃赛事：**{leagues.most_common(1)[0][0]}**" if leagues else "- 暂无赛事分类。",
+        f"- 出现频率最高的战队：**{teams.most_common(1)[0][0]}**" if teams else "- 暂无战队统计。",
         "",
         "### 最近比赛",
         "",

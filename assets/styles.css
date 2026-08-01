@@ -1,0 +1,125 @@
+:root {
+  --arena-ink: #17213b;
+  --arena-muted: #667085;
+  --arena-purple: #6558d3;
+  --arena-cyan: #26b8c9;
+  --arena-border: rgba(30, 41, 59, 0.10);
+}
+
+.stApp {
+  background:
+    radial-gradient(circle at 8% 0%, rgba(101, 88, 211, 0.10), transparent 28rem),
+    radial-gradient(circle at 95% 8%, rgba(38, 184, 201, 0.09), transparent 24rem),
+    #f7f8fc;
+  color: var(--arena-ink);
+}
+
+[data-testid="stHeader"] { background: transparent; }
+[data-testid="stSidebar"] {
+  background: rgba(255, 255, 255, 0.92);
+  border-right: 1px solid var(--arena-border);
+}
+.block-container { max-width: 1240px; padding-top: 2rem; }
+
+.arena-hero {
+  padding: 2.25rem 2.4rem;
+  border-radius: 26px;
+  color: white;
+  background:
+    linear-gradient(125deg, rgba(18, 27, 57, .98), rgba(66, 55, 146, .95) 62%, rgba(25, 151, 171, .90));
+  box-shadow: 0 22px 55px rgba(40, 38, 95, 0.20);
+  margin-bottom: 1.4rem;
+  position: relative;
+  overflow: hidden;
+}
+.arena-hero::after {
+  content: "";
+  position: absolute;
+  width: 260px;
+  height: 260px;
+  border-radius: 50%;
+  right: -65px;
+  top: -110px;
+  background: rgba(255,255,255,.09);
+}
+.arena-kicker {
+  font-size: .78rem;
+  font-weight: 750;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: #b9f3f7;
+  margin-bottom: .65rem;
+}
+.arena-hero h1 { font-size: 2.5rem; line-height: 1.15; margin: 0 0 .7rem; color: white; }
+.arena-hero p { max-width: 720px; margin: 0; color: rgba(255,255,255,.78); font-size: 1.02rem; }
+
+.assistant-panel {
+  border: 1px solid rgba(101, 88, 211, .18);
+  background: linear-gradient(140deg, rgba(255,255,255,.98), rgba(246,245,255,.95));
+  border-radius: 20px;
+  padding: 1.1rem 1.25rem;
+  margin: .7rem 0 1rem;
+  box-shadow: 0 10px 30px rgba(31, 41, 90, .07);
+}
+.assistant-title { font-weight: 760; color: var(--arena-ink); margin-bottom: .35rem; }
+.assistant-copy { color: #4b5568; line-height: 1.65; }
+.intent-chip, .data-chip, .status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  border-radius: 999px;
+  font-size: .76rem;
+  font-weight: 680;
+  padding: .28rem .62rem;
+}
+.intent-chip { color: #5447bd; background: #eeecff; margin-top: .6rem; }
+.data-chip { color: #087b89; background: #e6f8fa; }
+
+.match-shell {
+  border: 1px solid var(--arena-border);
+  background: rgba(255,255,255,.92);
+  border-radius: 20px;
+  padding: 1.05rem 1.15rem .9rem;
+  box-shadow: 0 9px 25px rgba(31,41,55,.055);
+  margin: .55rem 0 .1rem;
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+.match-shell:hover { transform: translateY(-2px); box-shadow: 0 14px 34px rgba(31,41,55,.09); }
+.match-top { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; }
+.match-game { color: var(--arena-purple); font-size: .74rem; font-weight: 780; letter-spacing: .05em; text-transform: uppercase; }
+.match-title { color: var(--arena-ink); font-size: 1.08rem; font-weight: 760; margin: .25rem 0 .35rem; }
+.match-meta { color: var(--arena-muted); font-size: .84rem; line-height: 1.5; }
+.match-score { font-size: 1.15rem; font-weight: 800; color: var(--arena-ink); white-space: nowrap; }
+.status-running { color: #b42318; background: #feeceb; }
+.status-not_started { color: #9a6700; background: #fff5d6; }
+.status-finished { color: #087b53; background: #e7f7ef; }
+
+div[data-testid="stMetric"] {
+  background: rgba(255,255,255,.9);
+  border: 1px solid var(--arena-border);
+  border-radius: 18px;
+  padding: .85rem 1rem;
+  box-shadow: 0 8px 22px rgba(31,41,55,.045);
+}
+div[data-testid="stMetricValue"] { color: var(--arena-ink); font-weight: 780; }
+div[data-testid="stForm"] {
+  border: 1px solid rgba(101,88,211,.16);
+  border-radius: 20px;
+  background: rgba(255,255,255,.88);
+  padding: .8rem;
+}
+.stButton > button, .stDownloadButton > button, .stLinkButton > a {
+  border-radius: 12px !important;
+  border-color: rgba(101,88,211,.22) !important;
+}
+.section-heading { margin: 1.6rem 0 .35rem; }
+.section-heading h3 { color: var(--arena-ink); margin-bottom: .2rem; }
+.section-heading p { color: var(--arena-muted); margin: 0; }
+.tiny-note { color: var(--arena-muted); font-size: .78rem; }
+
+@media (max-width: 700px) {
+  .block-container { padding: 1rem .85rem 2rem; }
+  .arena-hero { padding: 1.55rem 1.35rem; border-radius: 20px; }
+  .arena-hero h1 { font-size: 1.85rem; }
+  .match-top { flex-direction: column; }
+}

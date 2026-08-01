@@ -1,58 +1,72 @@
-# ArenaSchedule v4
+# ArenaSchedule v5
 
 一个查询 **CS2、Valorant 和英雄联盟**真实职业赛事的 Streamlit 智能助手。
 
-## 能做什么
+## 核心能力
 
 - 从 PandaScore 查询真实的进行中、未开始和已结束赛事
-- 支持可解释的中文自然语言查询，例如：
-  - `明天有哪些 Valorant 比赛`
-  - `查 BLG 最近的比赛`
-  - `今天 CS2 直播`
-  - `BLG 下一场比赛`
-  - `8月3日 LPL 赛程`
-- 支持“最近五场 / 下一场 / 未来 N 天”等数量与时间表达；无结果时会判断是关键词、日期、状态还是游戏范围过窄，并给出调整建议
-- 展示北京时间、联赛、对阵、比分、BO 赛制和直播链接
-- 五分钟缓存、手动刷新、CSV 导出
-- 自动翻页抓取每个游戏/状态最多 300 场，并识别 BLG、LPL、LCK、LEC、LCS 等常用缩写
-- 默认只收录主流赛事：
-  - 英雄联盟：LPL、LCK、LEC、LCS、MSI、全球总决赛、First Stand
-  - Valorant：VCT 各赛区、Kickoff、Masters、Champions
-  - CS2：Major、IEM、ESL、BLAST、PGL、StarLadder、EWC 等
-- 不使用模拟数据；接口失败时明确报错
+- 可解释的中文自然语言查询：`BLG 下一场比赛`、`本周 Valorant 赛程`、`8月3日 LPL 比赛`
+- 多轮追问：先查询 BLG，再输入 `只看赢了的`、`换成 TES` 或 `清空条件`
+- 根据实时数据动态建立战队与联赛索引，支持简称、标点差异和轻微拼写错误
+- 遇到无效日期、冲突状态或重名实体时主动澄清，不直接返回模糊答案
+- 给出下一场比赛、直播数量和近期胜负等有数据依据的简短洞察
+- 综合直播状态、关注战队和赛事重要程度排序
+- 收藏战队、查询历史、CSV 导出和带提前 15 分钟提醒的 iCalendar 导出
+- 请求自动重试；接口失败时使用不含 Token 的本地赛事缓存降级，并明确显示数据新鲜度
+- 会话指标只保存在当前 Streamlit 会话，不上传查询内容或凭据
+
+默认只收录主流赛事：
+
+- 英雄联盟：LPL、LCK、LEC、LCS、MSI、全球总决赛、First Stand
+- Valorant：VCT 各赛区、Kickoff、Masters、Champions
+- CS2：Major、IEM、ESL、BLAST、PGL、StarLadder、EWC 等
 
 ## 获取数据 Token
 
-前往 <https://www.pandascore.co/> 注册并复制 API Token。免费方案可以查询基础赛程和赛果。
+前往 <https://www.pandascore.co/> 注册并复制 API Token。Token 只用于 API 请求，不会写入本地缓存。
 
 ## 本地运行
 
-```bash
+```powershell
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
-copy .streamlit\secrets.toml.example .streamlit\secrets.toml
-streamlit run app.py
+Copy-Item .streamlit\secrets.toml.example .streamlit\secrets.toml
+python -m streamlit run app.py
 ```
 
 然后在 `.streamlit/secrets.toml` 中填入真实 Token。
 
+## 代码结构
+
+```text
+core/agent.py          多轮对话、澄清和回答生成
+core/entities.py       动态战队与联赛识别
+core/pandascore.py     API 请求、重试与数据规范化
+core/storage.py        不含凭据的本地降级缓存
+features/query_agent.py  中文意图解析、过滤与相关性排序
+features/calendar_export.py  日历提醒导出
+app.py                 Streamlit 页面和会话交互
+```
+
+## 测试与质量检查
+
+```powershell
+pip install -r requirements-dev.txt
+ruff format --check .
+ruff check .
+mypy
+pytest -q
+```
+
+GitHub Actions 会在推送和 Pull Request 时自动执行以上检查。
+
 ## 部署到 Streamlit Cloud
 
-1. 把本目录中的全部文件上传到 GitHub 仓库根目录。
-2. 打开 <https://share.streamlit.io/>，选择仓库、`main` 分支和 `app.py`。
-3. 在应用的 **Settings → Secrets** 中填写：
+选择仓库的 `main` 分支和 `app.py`，然后在应用的 **Settings → Secrets** 中填写：
 
 ```toml
 PANDASCORE_TOKEN = "你的Token"
 ```
 
-4. 保存并重新启动应用。
-
-请勿把真实 `.streamlit/secrets.toml` 上传到 GitHub；`.gitignore` 已排除该文件。
-
-## 测试
-
-```bash
-pytest -q
-```
+请勿提交真实 `.streamlit/secrets.toml`；该文件已被 `.gitignore` 排除。

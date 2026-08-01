@@ -5,7 +5,6 @@ import pandas as pd
 from core.pandascore import Match
 from features.query_agent import CHINA_TZ
 
-
 STATUS_NAMES = {
     "running": "进行中",
     "not_started": "未开始",
