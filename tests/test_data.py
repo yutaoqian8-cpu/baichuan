@@ -1,5 +1,8 @@
 from datetime import datetime, timezone
 
+import pytest
+
+from core.agent import ArenaScheduleAgent
 from core.pandascore import EsportsDataClient, is_mainstream_match, _parse_match
 from features.query_agent import query_matches, understand_query
 
@@ -51,6 +54,35 @@ def test_query_filters_wrong_game():
     assert query_matches([match], intent) == []
 
 
+def test_query_understands_next_match_and_limit():
+    match = sample_match()
+    assert match is not None
+    intent = understand_query("BLG 下一场比赛")
+    assert intent.statuses == frozenset({"not_started"})
+    assert intent.keyword == "BLG"
+    assert intent.limit == 1
+    assert query_matches([match], intent) == [match]
+
+
+def test_query_understands_recent_chinese_count():
+    match = sample_match()
+    assert match is not None
+    finished = match.__class__(**{**match.__dict__, "status": "finished"})
+    intent = understand_query("BLG 最近五场比赛")
+    assert intent.statuses == frozenset({"finished"})
+    assert intent.keyword == "BLG"
+    assert intent.limit == 5
+    assert query_matches([finished], intent) == [finished]
+
+
+def test_query_understands_absolute_date():
+    now = datetime(2026, 7, 28, 8, 0, tzinfo=timezone.utc)
+    intent = understand_query("8月3日 LPL 赛程", now=now)
+    assert intent.start is not None
+    assert intent.start.isoformat() == "2026-08-03T00:00:00+08:00"
+    assert intent.keyword == "LPL"
+
+
 def test_team_abbreviation_matches_provider_full_name():
     match = sample_match()
     assert match is not None
@@ -62,6 +94,13 @@ def test_team_abbreviation_matches_provider_full_name():
     )
     intent = understand_query("BLG")
     assert query_matches([full_name_match], intent) == [full_name_match]
+
+
+def test_punctuation_insensitive_team_search():
+    match = sample_match()
+    assert match is not None
+    gen_match = match.__class__(**{**match.__dict__, "home_team": "Gen G"})
+    assert query_matches([gen_match], understand_query("GEN.G")) == [gen_match]
 
 
 def test_league_abbreviation_matches_expanded_name():
@@ -107,6 +146,38 @@ def test_client_follows_pandascore_pagination():
     payload = client._get_matches("lol", "upcoming")
     assert len(payload) == 101
     assert session.pages == [1, 2]
+
+
+def test_client_rejects_invalid_timeout():
+    with pytest.raises(ValueError, match="timeout"):
+        EsportsDataClient("test-token", timeout=0)
+
+
+def test_parse_match_normalizes_status_and_rejects_unsafe_stream():
+    match = _parse_match(
+        {
+            "id": 8,
+            "begin_at": "2026-07-28T12:00:00Z",
+            "status": "scheduled",
+            "league": {"name": "LPL"},
+            "opponents": [],
+            "official_stream_url": "javascript:alert(1)",
+        },
+        "英雄联盟",
+        "not_started",
+    )
+    assert match is not None
+    assert match.status == "not_started"
+    assert match.stream_url is None
+
+
+def test_agent_explains_keyword_miss():
+    match = sample_match()
+    assert match is not None
+    response = ArenaScheduleAgent().answer("明天 UNKNOWN LOL 比赛", [match])
+    assert response.matches == ()
+    assert "关键词" in response.message
+    assert response.suggestions
 
 
 def test_mainstream_lol_scope_excludes_local_leagues():

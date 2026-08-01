@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 
@@ -20,6 +21,14 @@ STATUS_ENDPOINTS = {
     "running": "running",
     "not_started": "upcoming",
     "finished": "past",
+}
+STATUS_ALIASES = {
+    "live": "running",
+    "upcoming": "not_started",
+    "scheduled": "not_started",
+    "postponed": "not_started",
+    "past": "finished",
+    "completed": "finished",
 }
 MAINSTREAM_ALLOWLIST = {
     "英雄联盟": (
@@ -118,8 +127,10 @@ class EsportsDataClient:
         session: requests.Session | None = None,
         timeout: int = DEFAULT_TIMEOUT,
     ) -> None:
-        if not token.strip():
+        if not isinstance(token, str) or not token.strip():
             raise DataSourceError("缺少 PandaScore API Token")
+        if timeout <= 0:
+            raise ValueError("timeout 必须大于 0")
         self.token = token.strip()
         self.session = session or requests.Session()
         self.timeout = timeout
@@ -138,7 +149,7 @@ class EsportsDataClient:
             for normalized_status, status_endpoint in STATUS_ENDPOINTS.items():
                 try:
                     payload = self._get_matches(game_endpoint, status_endpoint)
-                except requests.RequestException as exc:
+                except (requests.RequestException, ValueError) as exc:
                     errors.append(f"{game_name}/{status_endpoint}: {exc}")
                     continue
 
@@ -219,15 +230,22 @@ def _optional_int(value: Any) -> int | None:
 
 def _stream_url(raw: dict[str, Any]) -> str | None:
     direct = raw.get("official_stream_url")
-    if isinstance(direct, str) and direct:
+    if _is_safe_web_url(direct):
         return direct
     for stream in raw.get("streams_list") or []:
         if not isinstance(stream, dict):
             continue
         candidate = stream.get("raw_url") or stream.get("embed_url")
-        if isinstance(candidate, str) and candidate:
+        if _is_safe_web_url(candidate):
             return candidate
     return None
+
+
+def _is_safe_web_url(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    parsed = urlparse(value)
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
 def _parse_match(
@@ -267,9 +285,12 @@ def _parse_match(
         if value
     ]
 
-    status = str(raw.get("status") or fallback_status)
-    if status == "canceled":
+    status = str(raw.get("status") or fallback_status).casefold()
+    if status in {"canceled", "cancelled"}:
         return None
+    status = STATUS_ALIASES.get(status, status)
+    if status not in STATUS_ENDPOINTS:
+        status = fallback_status
 
     return Match(
         id=str(match_id),

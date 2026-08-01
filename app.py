@@ -5,9 +5,10 @@ from datetime import datetime, timezone
 
 import streamlit as st
 
+from core.agent import ArenaScheduleAgent
 from core.pandascore import DataSourceError, EsportsDataClient, Match
 from features.analytics import STATUS_NAMES, matches_to_frame
-from features.query_agent import CHINA_TZ, query_matches, understand_query
+from features.query_agent import CHINA_TZ
 
 
 st.set_page_config(
@@ -133,12 +134,12 @@ base_matches = [
     if match.game in manual_games and match.status in manual_statuses
 ]
 
+response = ArenaScheduleAgent().answer(query, base_matches)
+filtered = list(response.matches)
 if query.strip():
-    intent = understand_query(query)
-    filtered = query_matches(base_matches, intent)
-    st.info(f"我理解的查询：{intent.description}｜找到 {len(filtered)} 场")
-else:
-    filtered = query_matches(base_matches, understand_query(""))
+    st.info(response.message)
+    if response.suggestions:
+        st.caption("建议：" + " · ".join(response.suggestions))
 
 running_count = sum(match.status == "running" for match in filtered)
 upcoming_count = sum(match.status == "not_started" for match in filtered)
