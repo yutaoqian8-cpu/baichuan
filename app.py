@@ -3,19 +3,31 @@ from __future__ import annotations
 import html
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from itertools import groupby
 from pathlib import Path
 
 import streamlit as st
 
 from core.agent import AgentResponse, ArenaScheduleAgent
 from core.entities import EntityIndex
-from core.pandascore import DataSourceError, EsportsDataClient, Match
+from core.pandascore import (
+    GAME_ENDPOINTS,
+    PAST_DAYS,
+    UPCOMING_DAYS,
+    DataSourceError,
+    EsportsDataClient,
+    Match,
+    is_mainstream_match,
+)
 from core.storage import MatchCache
 from features.analytics import STATUS_NAMES, matches_to_frame
 from features.calendar_export import matches_to_ics
 from features.daily_report import build_daily_report
 from features.query_agent import CHINA_TZ
+
+CARDS_PER_PAGE = 18
+WEEKDAYS = "一二三四五六日"
 
 st.set_page_config(
     page_title="ArenaSchedule · 智能电竞赛事助手",
@@ -53,13 +65,14 @@ def load_matches(token: str | None) -> DataLoadResult:
     if token:
         try:
             client = EsportsDataClient(token)
-            matches = client.fetch_matches()
             fetched_at = datetime.now(UTC)
+            matches = client.fetch_matches(now=fetched_at)
             warnings = list(client.warnings)
-            try:
-                cache.save(matches, fetched_at)
-            except OSError:
-                warnings.append("本地缓存写入失败")
+            if not warnings:
+                try:
+                    cache.save(matches, fetched_at)
+                except OSError:
+                    pass
             return DataLoadResult(
                 matches=tuple(matches),
                 fetched_at=fetched_at,
@@ -93,6 +106,7 @@ def _init_state() -> None:
         "conversation_context": None,
         "agent_response": None,
         "active_query": "",
+        "active_query_context": None,
         "query_history": [],
         "favorite_teams": [],
         "queued_query": None,
@@ -108,30 +122,32 @@ def _queue_query(query: str) -> None:
     st.session_state.queued_query = query
 
 
-def _reset_conversation() -> None:
+def _reset_conversation(*, clear_history: bool = True) -> None:
     st.session_state.conversation_context = None
     st.session_state.agent_response = None
     st.session_state.active_query = ""
-    st.session_state.query_history = []
+    st.session_state.active_query_context = None
+    if clear_history:
+        st.session_state.query_history = []
     st.session_state.query_input = ""
 
 
 def _render_hero(data: DataLoadResult | None = None) -> None:
     data_label = "等待连接数据源"
     if data:
-        age = datetime.now(UTC) - data.fetched_at.astimezone(UTC)
-        freshness = (
-            "刚刚更新"
-            if age.total_seconds() < 600
-            else f"{max(1, int(age.total_seconds() // 3600))} 小时前更新"
-        )
+        minutes = max(0, int((datetime.now(UTC) - data.fetched_at).total_seconds() // 60))
+        if minutes < 1:
+            freshness = "刚刚更新"
+        elif minutes < 60:
+            freshness = f"{minutes} 分钟前更新"
+        else:
+            freshness = f"{minutes // 60} 小时前更新"
         data_label = f"{data.source} · {freshness}"
     st.markdown(
         f"""
         <section class="arena-hero">
-          <div class="arena-kicker">ARENASCHEDULE · LIVE ESPORTS INTELLIGENCE</div>
-          <h1>你的智能电竞赛事助理</h1>
-          <p>用自然语言查询 CS2、Valorant 与英雄联盟顶级赛事。支持多轮追问、战队简称、实时赛况与个性化关注。</p>
+          <h1>ArenaSchedule</h1>
+          <p>英雄联盟 · 无畏契约 · CS2</p>
           <div style="margin-top:1rem"><span class="data-chip">● {html.escape(data_label)}</span></div>
         </section>
         """,
@@ -142,34 +158,47 @@ def _render_hero(data: DataLoadResult | None = None) -> None:
 def _render_match_card(match: Match, favorite_teams: tuple[str, ...]) -> None:
     local_time = match.begin_at.astimezone(CHINA_TZ)
     status = STATUS_NAMES.get(match.status, match.status)
-    favorite = (
-        " ★" if match.home_team in favorite_teams or match.away_team in favorite_teams else ""
+    league = match.league_name or match.league
+    format_name = f"BO{match.best_of}" if match.best_of else ""
+    details = " · ".join(
+        dict.fromkeys(
+            item for item in (match.series, match.stage, format_name) if item and item != league
+        )
     )
-    score = html.escape(match.score or (f"BO{match.best_of}" if match.best_of else "待开赛"))
+    favorite = " ★" if {match.home_team, match.away_team}.intersection(favorite_teams) else ""
+    changed = " · 已改期" if match.rescheduled else ""
+    score = f'<div class="match-score">{html.escape(match.score)}</div>' if match.score else ""
+    stream = (
+        f'<a class="match-link" href="{html.escape(match.stream_url, quote=True)}" '
+        'target="_blank" rel="noopener noreferrer">转播链接 ↗</a>'
+        if match.stream_url else ""
+    )
     st.markdown(
         f"""
         <article class="match-shell">
           <div class="match-top">
-            <div>
-              <div class="match-game">{html.escape(match.game)}{favorite}</div>
-              <div class="match-title">{html.escape(match.opponents)}</div>
-              <div class="match-meta">{html.escape(match.league)}<br>北京时间 · {local_time:%m月%d日 %H:%M}</div>
+            <div class="match-time">
+              <time datetime="{local_time.isoformat()}">{local_time:%H:%M}</time>
+              <small>{local_time:%m/%d}{changed}</small>
             </div>
-            <div style="text-align:right">
+            <div class="match-body">
+              <div class="match-game">{html.escape(match.game)} · {html.escape(league)}{favorite}</div>
+              <div class="match-title">{html.escape(match.opponents)}</div>
+              <div class="match-meta">{html.escape(details)}</div>
+            </div>
+            <div class="match-result">
               <span class="status-chip status-{html.escape(match.status)}">{html.escape(status)}</span>
-              <div class="match-score" style="margin-top:.55rem">{score}</div>
+              {score}
+              {stream}
             </div>
           </div>
         </article>
         """,
         unsafe_allow_html=True,
     )
-    if match.stream_url:
-        st.link_button("↗ 观看官方直播", match.stream_url, use_container_width=False)
 
 
 def _render_agent_response(response: AgentResponse) -> None:
-    confidence = f"理解置信度 {response.confidence:.0%}"
     insight_html = "".join(
         f"<div class='assistant-copy'>• {html.escape(item)}</div>" for item in response.insights
     )
@@ -179,7 +208,7 @@ def _render_agent_response(response: AgentResponse) -> None:
           <div class="assistant-title">✦ 智能助理</div>
           <div class="assistant-copy">{html.escape(response.message)}</div>
           {insight_html}
-          <span class="intent-chip">{html.escape(response.intent.description)} · {confidence}</span>
+          <span class="intent-chip">{html.escape(response.intent.description)}</span>
         </div>
         """,
         unsafe_allow_html=True,
@@ -190,9 +219,9 @@ def _render_agent_response(response: AgentResponse) -> None:
         st.markdown(f"**{response.clarification.prompt}**")
         columns = st.columns(min(3, len(response.clarification.options)))
         for index, option in enumerate(response.clarification.options):
-            query = option.split("（", 1)[0]
+            query = response.clarification.queries[index] if response.clarification.queries else option
             if columns[index % len(columns)].button(option, key=f"clarify-{index}-{option}"):
-                _queue_query(f"换成 {query}" if "（" in option else query)
+                _queue_query(query)
                 st.rerun()
 
 
@@ -201,8 +230,7 @@ _init_state()
 
 token = read_secret("PANDASCORE_TOKEN")
 with st.sidebar:
-    st.markdown("### ArenaSchedule")
-    st.caption("真实赛事 · 北京时间")
+    st.markdown("### 赛程设置")
     if not token:
         token = st.text_input(
             "PandaScore Token",
@@ -211,8 +239,7 @@ with st.sidebar:
         )
     refresh = st.button("↻ 刷新赛事数据", use_container_width=True)
     if refresh:
-        st.cache_data.clear()
-        st.rerun()
+        load_matches.clear()
 
 try:
     with st.spinner("正在同步真实赛事……"):
@@ -247,8 +274,8 @@ with st.sidebar:
     st.session_state.favorite_teams = favorites
     manual_games = st.multiselect(
         "游戏范围",
-        ["CS2", "Valorant", "英雄联盟"],
-        default=["CS2", "Valorant", "英雄联盟"],
+        list(GAME_ENDPOINTS),
+        default=list(GAME_ENDPOINTS),
     )
     manual_statuses = st.multiselect(
         "赛事状态",
@@ -256,9 +283,7 @@ with st.sidebar:
         default=["running", "not_started", "finished"],
         format_func=lambda value: STATUS_NAMES[value],
     )
-    if st.button("清空对话", use_container_width=True):
-        _reset_conversation()
-        st.rerun()
+    st.button("清空对话", use_container_width=True, on_click=_reset_conversation)
     if st.session_state.query_history:
         with st.expander("最近查询"):
             for item in reversed(st.session_state.query_history[-5:]):
@@ -269,16 +294,18 @@ with st.sidebar:
         st.caption("指标仅保存在当前会话，不上传查询内容或 Token。")
 
 if data.stale:
-    st.warning("当前展示的是缓存数据，可能不是最新赛况；恢复网络后请点击刷新。")
+    st.warning("正在使用上次保存的赛程。比分、状态和开赛时间可能已更新。")
 elif data.warnings:
-    st.info("部分赛事接口暂时不可用，页面已展示其余可用数据。")
+    st.info("本次只加载了部分赛事。")
+if data.warnings:
+    with st.expander("查看数据状态"):
+        for warning in data.warnings:
+            st.write(warning)
 
-st.markdown(
-    "<div class='section-heading'><h3>问问赛事助理</h3><p>可以连续追问，例如先查 BLG，再说“只看赢了的”或“换成 TES”。</p></div>",
-    unsafe_allow_html=True,
-)
+st.subheader("赛程查询")
+st.caption(f"北京时间 · 已结束赛事回看 {PAST_DAYS} 天 · 未开始赛事前瞻 {UPCOMING_DAYS} 天")
 
-quick_prompts = ("今天有哪些直播", "BLG 下一场比赛", "本周 Valorant 赛程", "最近五场 CS2 比赛")
+quick_prompts = ("今天有哪些直播", "BLG 下一场比赛", "本周无畏契约赛程", "最近五场 CS2 比赛")
 quick_columns = st.columns(4)
 quick_query: str | None = None
 for index, prompt in enumerate(quick_prompts):
@@ -294,71 +321,107 @@ with st.form("query-form", clear_on_submit=False):
     )
     submitted = st.form_submit_button("智能查询", use_container_width=True, type="primary")
 
+scope = st.radio("赛事范围", ("重点赛事", "全部已收录"), horizontal=True)
 base_matches = [
-    match for match in matches if match.game in manual_games and match.status in manual_statuses
+    match for match in matches
+    if match.game in manual_games
+    and match.status in manual_statuses
+    and (scope == "全部已收录" or is_mainstream_match(match))
 ]
+now = datetime.now(CHINA_TZ)
+today = now.date()
 queued_query = st.session_state.queued_query
 st.session_state.queued_query = None
 new_query = queued_query or quick_query or (query_input if submitted else None)
-
 agent = ArenaScheduleAgent()
 filter_signature = (
-    tuple(sorted(manual_games)),
-    tuple(sorted(manual_statuses)),
-    tuple(sorted(favorites)),
+    data.fetched_at, today, scope, tuple(sorted(manual_games)),
+    tuple(sorted(manual_statuses)), tuple(sorted(favorites)),
 )
-if new_query is not None and new_query.strip():
+
+if new_query and new_query.strip():
+    st.session_state.active_query = new_query
+    st.session_state.active_query_context = st.session_state.conversation_context
+
+if st.session_state.active_query and (
+    new_query or st.session_state.last_filter_signature != filter_signature
+):
     response = agent.answer(
-        new_query,
+        st.session_state.active_query,
         base_matches,
-        context=st.session_state.conversation_context,
+        now=now,
+        context=st.session_state.active_query_context,
         favorite_teams=tuple(favorites),
     )
     st.session_state.agent_response = response
     st.session_state.conversation_context = response.context
-    st.session_state.active_query = new_query
-    if not st.session_state.query_history or st.session_state.query_history[-1] != new_query:
-        st.session_state.query_history.append(new_query)
-    usage = st.session_state.usage_metrics
-    usage["queries"] += 1
-    usage["zero_results"] += int(not response.matches and response.clarification is None)
-    usage["clarifications"] += int(response.clarification is not None)
-elif st.session_state.agent_response is None:
-    st.session_state.agent_response = agent.answer(
-        "", base_matches, favorite_teams=tuple(favorites)
-    )
-elif st.session_state.last_filter_signature != filter_signature:
-    st.session_state.agent_response = agent.answer(
-        st.session_state.active_query,
-        base_matches,
-        context=st.session_state.conversation_context,
-        favorite_teams=tuple(favorites),
-    )
+    if new_query and new_query.strip():
+        history = st.session_state.query_history
+        if not history or history[-1] != new_query:
+            history.append(new_query)
+        usage = st.session_state.usage_metrics
+        usage["queries"] += 1
+        usage["zero_results"] += int(not response.matches and response.clarification is None)
+        usage["clarifications"] += int(response.clarification is not None)
 st.session_state.last_filter_signature = filter_signature
 
 response = st.session_state.agent_response
-_render_agent_response(response)
-filtered = list(response.matches)
+recent_results = False
+if response is not None:
+    _render_agent_response(response)
+    filtered = list(response.matches)
+    recent_results = response.intent.statuses == {"finished"}
+    if response.intent.start and response.intent.end and (
+        response.intent.start < data.fetched_at - timedelta(days=PAST_DAYS)
+        or response.intent.end > data.fetched_at + timedelta(days=UPCOMING_DAYS)
+    ):
+        st.caption("查询日期超出已加载范围，结果可能不完整。")
+    st.button("返回赛历", on_click=_reset_conversation, kwargs={"clear_history": False})
+else:
+    view = st.selectbox("赛历视图", ("未来 7 天与直播", "今天", "近 7 天赛果", "全部已加载"))
+    filtered = base_matches
+    if view == "今天":
+        filtered = [match for match in filtered if match.begin_at.astimezone(CHINA_TZ).date() == today]
+    elif view == "近 7 天赛果":
+        recent_results = True
+        since = today - timedelta(days=6)
+        filtered = [
+            match for match in filtered
+            if match.status == "finished" and since <= match.begin_at.astimezone(CHINA_TZ).date() <= today
+        ]
+    elif view == "未来 7 天与直播":
+        until = today + timedelta(days=7)
+        filtered = [
+            match for match in filtered
+            if match.status == "running"
+            or (match.status == "not_started" and now <= match.begin_at
+                and match.begin_at.astimezone(CHINA_TZ).date() < until)
+        ]
 
 metrics = st.columns(4)
-metrics[0].metric("查询结果", len(filtered))
-metrics[1].metric("正在进行", sum(match.status == "running" for match in filtered))
-metrics[2].metric("即将开始", sum(match.status == "not_started" for match in filtered))
+metrics[0].metric("比赛", len(filtered))
+metrics[1].metric("进行中", sum(match.status == "running" for match in filtered))
+metrics[2].metric("未开始", sum(match.status == "not_started" for match in filtered))
 metrics[3].metric("已结束", sum(match.status == "finished" for match in filtered))
 
-st.markdown(
-    "<div class='section-heading'><h3>赛事结果</h3><p>优先展示直播、关注战队和重要赛事。</p></div>",
-    unsafe_allow_html=True,
-)
-tab_cards, tab_table, tab_report = st.tabs(["赛事卡片", "数据与导出", "智能简报"])
+tab_cards, tab_table, tab_report = st.tabs(["赛历", "结果与导出", "赛程简报"])
 with tab_cards:
     if not filtered:
-        st.info("暂无符合条件的赛事。可以使用上方建议调整查询。")
+        st.info("暂无符合条件的比赛。可切换赛事范围、赛历视图或查询其他日期。")
     else:
-        for item in filtered[:50]:
-            _render_match_card(item, tuple(favorites))
-        if len(filtered) > 50:
-            st.caption(f"已展示前 50 场，其余 {len(filtered) - 50} 场请在数据表查看。")
+        ordered = sorted(filtered, key=lambda item: item.begin_at, reverse=recent_results)
+        pages = (len(ordered) + CARDS_PER_PAGE - 1) // CARDS_PER_PAGE
+        page = 1
+        if pages > 1:
+            page = st.selectbox("赛历页码", range(1, pages + 1))
+        start = (page - 1) * CARDS_PER_PAGE
+        for day, events in groupby(
+            ordered[start : start + CARDS_PER_PAGE],
+            key=lambda item: item.begin_at.astimezone(CHINA_TZ).date(),
+        ):
+            st.markdown(f"#### {day:%m月%d日} · 周{WEEKDAYS[day.weekday()]}")
+            for match in events:
+                _render_match_card(match, tuple(favorites))
 
 with tab_table:
     frame = matches_to_frame(filtered)
@@ -370,11 +433,11 @@ with tab_table:
         csv_column.download_button(
             "下载查询结果（CSV）",
             frame.to_csv(index=False).encode("utf-8-sig"),
-            file_name=f"arenaschedule-{datetime.now():%Y%m%d-%H%M}.csv",
+            file_name=f"arenaschedule-{now:%Y%m%d-%H%M}.csv",
             mime="text/csv",
             use_container_width=True,
         )
-        upcoming = [match for match in filtered if match.status == "not_started"]
+        upcoming = [match for match in filtered if match.status == "not_started" and match.begin_at >= now]
         calendar_column.download_button(
             "加入日历并提前 15 分钟提醒",
             matches_to_ics(upcoming),
