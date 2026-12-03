@@ -42,14 +42,6 @@
   top: -110px;
   background: rgba(255,255,255,.09);
 }
-.arena-kicker {
-  font-size: .78rem;
-  font-weight: 750;
-  letter-spacing: .16em;
-  text-transform: uppercase;
-  color: #b9f3f7;
-  margin-bottom: .65rem;
-}
 .arena-hero h1 { font-size: 2.5rem; line-height: 1.15; margin: 0 0 .7rem; color: white; }
 .arena-hero p { max-width: 720px; margin: 0; color: rgba(255,255,255,.78); font-size: 1.02rem; }
 
@@ -85,7 +77,18 @@
   transition: transform .18s ease, box-shadow .18s ease;
 }
 .match-shell:hover { transform: translateY(-2px); box-shadow: 0 14px 34px rgba(31,41,55,.09); }
-.match-top { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; }
+.match-top {
+  display: grid;
+  grid-template-columns: 5.25rem minmax(0, 1fr) auto;
+  gap: 1rem;
+  align-items: center;
+}
+.match-time { display: flex; flex-direction: column; padding-right: .7rem; border-right: 1px solid var(--arena-border); }
+.match-time time { font-size: 1.35rem; color: var(--arena-ink); font-weight: 780; font-variant-numeric: tabular-nums; }
+.match-time small { color: var(--arena-muted); font-size: .71rem; line-height: 1.35; }
+.match-body { min-width: 0; overflow-wrap: anywhere; }
+.match-result { display: flex; flex-direction: column; align-items: flex-end; gap: .2rem; }
+.match-link { font-size: .75rem; font-weight: 700; color: #5447bd !important; white-space: nowrap; }
 .match-game { color: var(--arena-purple); font-size: .74rem; font-weight: 780; letter-spacing: .05em; text-transform: uppercase; }
 .match-title { color: var(--arena-ink); font-size: 1.08rem; font-weight: 760; margin: .25rem 0 .35rem; }
 .match-meta { color: var(--arena-muted); font-size: .84rem; line-height: 1.5; }
@@ -121,5 +124,11 @@ div[data-testid="stForm"] {
   .block-container { padding: 1rem .85rem 2rem; }
   .arena-hero { padding: 1.55rem 1.35rem; border-radius: 20px; }
   .arena-hero h1 { font-size: 1.85rem; }
-  .match-top { flex-direction: column; }
+  .match-shell { padding: .8rem .65rem; border-radius: 15px; }
+  .match-top { grid-template-columns: 3.5rem minmax(0, 1fr) auto; gap: .47rem; }
+  .match-time { padding-right: .37rem; }
+  .match-time time { font-size: 1.02rem; }
+  .match-title { font-size: .96rem; }
+  .match-game, .match-meta { font-size: .72rem; }
+  .status-chip { font-size: .69rem; padding: .22rem .38rem; }
 }
