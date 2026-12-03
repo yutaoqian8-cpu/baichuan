@@ -7,6 +7,7 @@ import os
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from core.pandascore import Match
@@ -37,17 +38,25 @@ class MatchCache:
             "matches": [_serialize_match(match) for match in matches],
         }
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        os.replace(temporary, self.path)
+        with NamedTemporaryFile(
+            dir=self.path.parent, suffix=".tmp", mode="w", encoding="utf-8", delete=False
+        ) as handle:
+            temporary = Path(handle.name)
+            try:
+                json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
+            except (OSError, TypeError, ValueError):
+                handle.close()
+                temporary.unlink(missing_ok=True)
+                raise
+        try:
+            os.replace(temporary, self.path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def load(self, now: datetime | None = None) -> CacheSnapshot | None:
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
-            if payload.get("version") != 1:
+            if not isinstance(payload, dict) or payload.get("version") != 1:
                 return None
             fetched_at = datetime.fromisoformat(payload["fetched_at"])
             if fetched_at.tzinfo is None:
@@ -82,4 +91,8 @@ def _deserialize_match(data: dict[str, Any]) -> Match:
         away_score=data.get("away_score"),
         best_of=data.get("best_of"),
         stream_url=data.get("stream_url"),
+        league_name=data.get("league_name"),
+        series=data.get("series"),
+        stage=data.get("stage"),
+        rescheduled=data.get("rescheduled", False),
     )

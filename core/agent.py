@@ -13,7 +13,9 @@ from features.query_agent import (
     CHINA_TZ,
     SEARCH_ALIASES,
     QueryIntent,
+    describe_intent,
     query_matches,
+    team_score_difference,
     understand_query,
 )
 
@@ -51,6 +53,7 @@ class ConversationContext:
 class Clarification:
     prompt: str
     options: tuple[str, ...]
+    queries: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -117,7 +120,11 @@ class ArenaScheduleAgent:
                 intent=intent,
                 matches=(),
                 message="我找到了多个可能的战队或联赛，需要你确认一下。",
-                clarification=Clarification("你想查询哪一个？", options),
+                clarification=Clarification(
+                    "你想查询哪一个？",
+                    options,
+                    tuple(f"换成 {candidate.game} {candidate.name}" for candidate in resolution.ambiguous),
+                ),
                 context=current_context,
                 confidence=0.55,
             )
@@ -200,35 +207,19 @@ class ArenaScheduleAgent:
 
 
 def _merge_context(intent: QueryIntent, context: ConversationContext) -> QueryIntent:
+    replacing_dates = intent.start is not None or intent.end is not None
+    replacing_status = bool(intent.statuses and intent.statuses != context.statuses)
     merged = replace(
         intent,
         games=intent.games or context.games,
         statuses=intent.statuses or context.statuses,
-        start=intent.start or context.start,
-        end=intent.end or context.end,
+        start=intent.start if replacing_dates else context.start,
+        end=intent.end if replacing_dates else context.end,
         keyword=intent.keyword or context.keyword,
-        limit=intent.limit or context.limit,
-        outcome=intent.outcome or context.outcome,
+        limit=intent.limit if replacing_status else intent.limit or context.limit,
+        outcome=intent.outcome if replacing_status else intent.outcome or context.outcome,
     )
-    return replace(merged, description=_describe_intent(merged))
-
-
-def _describe_intent(intent: QueryIntent) -> str:
-    parts: list[str] = []
-    if intent.games:
-        parts.append("游戏：" + "、".join(sorted(intent.games)))
-    if intent.statuses:
-        names = {"running": "进行中", "not_started": "未开始", "finished": "已结束"}
-        parts.append("状态：" + "、".join(names[item] for item in sorted(intent.statuses)))
-    if intent.start and intent.end:
-        parts.append(f"时间：{intent.start:%m-%d} 至 {intent.end:%m-%d}")
-    if intent.keyword:
-        parts.append(f"关键词：{intent.keyword}")
-    if intent.limit:
-        parts.append(f"数量：前 {intent.limit} 场")
-    if intent.outcome:
-        parts.append("赛果：胜场" if intent.outcome == "win" else "赛果：负场")
-    return "；".join(parts) if parts else "全部赛事"
+    return replace(merged, description=describe_intent(merged))
 
 
 def _build_insights(
@@ -261,28 +252,13 @@ def _team_form(
     keyword: str,
     aliases: Mapping[str, tuple[str, ...]],
 ) -> tuple[int, int]:
-    terms = [term for term in keyword.casefold().split() if term]
-    candidates = {
-        _compact(candidate)
-        for term in terms
-        for candidate in aliases.get(term, SEARCH_ALIASES.get(term, (term,)))
-    }
+    differences = (team_score_difference(match, keyword, aliases) for match in matches)
     wins = losses = 0
-    for match in matches:
-        if match.home_score is None or match.away_score is None:
-            continue
-        home, away = _compact(match.home_team), _compact(match.away_team)
-        if any(candidate in home or home in candidate for candidate in candidates):
-            wins += int(match.home_score > match.away_score)
-            losses += int(match.home_score < match.away_score)
-        elif any(candidate in away or away in candidate for candidate in candidates):
-            wins += int(match.away_score > match.home_score)
-            losses += int(match.away_score < match.home_score)
+    for difference in differences:
+        if difference is not None:
+            wins += int(difference > 0)
+            losses += int(difference < 0)
     return wins, losses
-
-
-def _compact(value: str) -> str:
-    return value.casefold().replace(".", "").replace(" ", "").replace("-", "")
 
 
 def _is_follow_up(query: str) -> bool:
