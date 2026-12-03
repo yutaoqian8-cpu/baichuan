@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
 
@@ -10,9 +11,11 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 PANDASCORE_API = "https://api.pandascore.co"
-DEFAULT_TIMEOUT = 20
+DEFAULT_TIMEOUT = 10
 PAGE_SIZE = 100
-MAX_PAGES_PER_ENDPOINT = 3
+MAX_PAGES_PER_ENDPOINT = 10
+PAST_DAYS = 30
+UPCOMING_DAYS = 30
 GAME_ENDPOINTS = {
     "CS2": "csgo",
     "Valorant": "valorant",
@@ -41,6 +44,10 @@ MAINSTREAM_ALLOWLIST = {
         "emea championship",
         "lcs",
         "league championship series",
+        "league of the americas",
+        "league of legends championship pacific",
+        "lta",
+        "lcp",
         "mid-season invitational",
         "msi",
         "world championship",
@@ -111,6 +118,10 @@ class Match:
     away_score: int | None = None
     best_of: int | None = None
     stream_url: str | None = None
+    league_name: str | None = None
+    series: str | None = None
+    stage: str | None = None
+    rescheduled: bool = False
 
     @property
     def opponents(self) -> str:
@@ -133,7 +144,7 @@ class EsportsDataClient:
         timeout: int = DEFAULT_TIMEOUT,
     ) -> None:
         if not isinstance(token, str) or not token.strip():
-            raise DataSourceError("缺少 PandaScore API Token")
+            raise DataSourceError("缺少 PandaScore API Token", code="missing_token")
         if timeout <= 0:
             raise ValueError("timeout 必须大于 0")
         self.token = token.strip()
@@ -143,76 +154,101 @@ class EsportsDataClient:
         self.session.headers.update(
             {
                 "Authorization": f"Bearer {self.token}",
-                "User-Agent": "ArenaSchedule/4.0",
+                "User-Agent": "ArenaSchedule/5.1",
             }
         )
 
-    def fetch_matches(self) -> list[Match]:
-        matches: dict[str, Match] = {}
+    def fetch_matches(self, *, now: datetime | None = None) -> list[Match]:
+        matches: dict[tuple[str, str], Match] = {}
         errors: list[str] = []
+        error_codes: list[str] = []
+        successful_endpoints = 0
+        self.warnings = ()
+        now = (now or datetime.now(UTC)).astimezone(UTC)
+        windows = {
+            "past": (now - timedelta(days=PAST_DAYS), now),
+            "upcoming": (now - timedelta(days=1), now + timedelta(days=UPCOMING_DAYS)),
+        }
 
         for game_name, game_endpoint in GAME_ENDPOINTS.items():
             for normalized_status, status_endpoint in STATUS_ENDPOINTS.items():
+                endpoint_warnings: list[str] = []
+                label = f"{game_name}/{status_endpoint}"
                 try:
-                    payload = self._get_matches(game_endpoint, status_endpoint)
+                    payload = self._get_matches(
+                        game_endpoint,
+                        status_endpoint,
+                        date_window=windows.get(status_endpoint),
+                        warnings=endpoint_warnings,
+                    )
                 except (requests.RequestException, ValueError) as exc:
-                    errors.append(f"{game_name}/{status_endpoint}: {exc}")
+                    code = _request_error_code(exc)
+                    if code == "unauthorized":
+                        raise DataSourceError(_error_message(code), code=code) from exc
+                    error_codes.append(code)
+                    errors.append(f"{label}：{_error_message(code)}")
                     continue
 
+                successful_endpoints += 1
+                errors.extend(f"{label}：{warning}" for warning in endpoint_warnings)
                 for raw in payload:
+                    if not isinstance(raw, dict):
+                        continue
                     try:
                         match = _parse_match(raw, game_name, normalized_status)
-                    except (KeyError, TypeError, ValueError):
+                    except (AttributeError, KeyError, TypeError, ValueError):
                         continue
-                    if match is not None and is_mainstream_match(match):
-                        matches[match.id] = match
+                    if match is not None:
+                        matches[match.game, match.id] = match
 
-        if not matches:
-            detail = "；".join(errors[:3])
-            suffix = f"（{detail}）" if detail else ""
-            code = _classify_error_code(errors)
-            message = {
-                "unauthorized": "PandaScore Token 无效或没有访问权限",
-                "rate_limited": "PandaScore 请求次数已达上限，请稍后重试",
-                "network": "暂时无法连接 PandaScore，请检查网络",
-            }.get(code, "没有取得可用赛事，请稍后重试")
-            raise DataSourceError(f"{message}{suffix}", code=code)
+        if not successful_endpoints:
+            code = error_codes[0]
+            raise DataSourceError(_error_message(code), code=code)
 
         self.warnings = tuple(errors)
-
         return sorted(matches.values(), key=lambda item: item.begin_at)
 
-    def _get_matches(self, game_endpoint: str, status_endpoint: str) -> list[dict[str, Any]]:
-        sort = "-begin_at" if status_endpoint == "past" else "begin_at"
+    def _get_matches(
+        self,
+        game_endpoint: str,
+        status_endpoint: str,
+        *,
+        date_window: tuple[datetime, datetime] | None = None,
+        warnings: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        sort = "-begin_at,id" if status_endpoint == "past" else "begin_at,id"
+        params: dict[str, str | int] = {"sort": sort, "page[size]": PAGE_SIZE}
+        if date_window:
+            params["range[begin_at]"] = ",".join(
+                bound.isoformat(timespec="seconds").replace("+00:00", "Z")
+                for bound in date_window
+            )
         collected: list[dict[str, Any]] = []
         for page_number in range(1, MAX_PAGES_PER_ENDPOINT + 1):
-            params: dict[str, str | int] = {
-                "sort": sort,
-                "page[size]": PAGE_SIZE,
-                "page[number]": page_number,
-            }
             try:
                 response = self.session.get(
                     f"{PANDASCORE_API}/{game_endpoint}/matches/{status_endpoint}",
-                    params=params,
+                    params={**params, "page[number]": page_number},
                     timeout=self.timeout,
                 )
                 response.raise_for_status()
-            except requests.RequestException:
-                if not collected:
+                payload = response.json()
+                if not isinstance(payload, list):
+                    raise ValueError("PandaScore 返回了非列表数据")
+            except (requests.RequestException, ValueError) as exc:
+                if not collected or warnings is None or _request_error_code(exc) == "unauthorized":
                     raise
-                break
-
-            payload = response.json()
-            if not isinstance(payload, list):
-                raise ValueError("PandaScore 返回了非列表数据")
+                warnings.append(f"第 {page_number} 页读取失败，{_error_message(_request_error_code(exc))}")
+                return collected
             collected.extend(payload)
 
-            # PandaScore exposes a rel="next" link when more pages exist.
-            # The length check also supports test doubles and proxy responses.
-            if len(payload) < PAGE_SIZE or "next" not in response.links:
-                break
+            if "next" not in response.links:
+                total = getattr(response, "headers", {}).get("X-Total", "")
+                if not (total.isdecimal() and len(collected) < int(total)):
+                    return collected
 
+        if warnings is not None:
+            warnings.append(f"达到 {MAX_PAGES_PER_ENDPOINT} 页上限，仍有赛事未加载")
         return collected
 
 
@@ -224,34 +260,48 @@ def _build_session() -> requests.Session:
         read=2,
         status=2,
         backoff_factor=0.5,
-        status_forcelist=(429, 500, 502, 503, 504),
+        status_forcelist=(500, 502, 503, 504),
         allowed_methods=frozenset({"GET"}),
-        respect_retry_after_header=True,
+        respect_retry_after_header=False,
     )
     adapter = HTTPAdapter(max_retries=retry)
     session.mount("https://", adapter)
     return session
 
 
-def _classify_error_code(errors: list[str]) -> str:
-    combined = " ".join(errors).casefold()
-    if "401" in combined or "403" in combined:
-        return "unauthorized"
-    if "429" in combined or "rate limit" in combined:
-        return "rate_limited"
-    if any(term in combined for term in ("connection", "timeout", "dns", "proxy")):
+def _request_error_code(error: Exception) -> str:
+    if isinstance(error, requests.HTTPError) and error.response is not None:
+        if error.response.status_code == 401:
+            return "unauthorized"
+        if error.response.status_code == 403:
+            return "forbidden"
+        if error.response.status_code == 429:
+            return "rate_limited"
+    if isinstance(error, (requests.ConnectionError, requests.Timeout)):
         return "network"
     return "unavailable"
 
 
+def _error_message(code: str) -> str:
+    return {
+        "unauthorized": "PandaScore Token 无效",
+        "forbidden": "PandaScore Token 没有访问此接口的权限",
+        "rate_limited": "PandaScore 请求频率已达上限",
+        "network": "暂时无法连接 PandaScore",
+    }.get(code, "PandaScore 接口暂不可用")
+
+
 def is_mainstream_match(match: Match) -> bool:
-    """Keep only top-tier circuits and international events."""
+    """Identify main circuits and international events for the default filter."""
     competition = match.league.casefold()
     blocked = MAINSTREAM_BLOCKLIST.get(match.game, ())
     if any(term in competition for term in blocked):
         return False
     allowed = MAINSTREAM_ALLOWLIST.get(match.game, ())
-    return any(term in competition for term in allowed)
+    return any(
+        re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", competition)
+        for term in allowed
+    )
 
 
 def _parse_datetime(value: Any) -> datetime:
@@ -273,13 +323,17 @@ def _stream_url(raw: dict[str, Any]) -> str | None:
     direct = raw.get("official_stream_url")
     if _is_safe_web_url(direct):
         return direct
+    fallback = None
     for stream in raw.get("streams_list") or []:
         if not isinstance(stream, dict):
             continue
         candidate = stream.get("raw_url") or stream.get("embed_url")
-        if _is_safe_web_url(candidate):
+        if not _is_safe_web_url(candidate):
+            continue
+        if stream.get("official"):
             return candidate
-    return None
+        fallback = fallback or candidate
+    return fallback
 
 
 def _is_safe_web_url(value: Any) -> bool:
@@ -331,16 +385,24 @@ def _parse_match(raw: dict[str, Any], game_name: str, fallback_status: str) -> M
     if status not in STATUS_ENDPOINTS:
         status = fallback_status
 
+    start = raw.get("begin_at") or raw.get("scheduled_at")
+    if status == "not_started":
+        start = raw.get("scheduled_at") or start
+
     return Match(
         id=str(match_id),
         game=game_name,
         league=" · ".join(dict.fromkeys(parts)) or "未标注赛事",
         home_team=str(home.get("name") or "待定"),
         away_team=str(away.get("name") or "待定"),
-        begin_at=_parse_datetime(raw.get("begin_at") or raw.get("scheduled_at")),
+        begin_at=_parse_datetime(start),
         status=status,
-        home_score=scores.get(str(home.get("id"))),
-        away_score=scores.get(str(away.get("id"))),
+        home_score=scores.get(str(home.get("id"))) if status != "not_started" else None,
+        away_score=scores.get(str(away.get("id"))) if status != "not_started" else None,
         best_of=_optional_int(raw.get("number_of_games")),
         stream_url=_stream_url(raw),
+        league_name=league.get("name"),
+        series=serie.get("full_name") or serie.get("name"),
+        stage=tournament.get("name"),
+        rescheduled=raw.get("rescheduled") is True,
     )

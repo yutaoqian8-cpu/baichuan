@@ -3,16 +3,17 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from core.entities import normalize_entity
 from core.pandascore import Match
 
 CHINA_TZ = ZoneInfo("Asia/Shanghai")
 GAME_PATTERNS = {
     "CS2": (r"\bcs\s*2\b", r"\bcsgo\b", r"反恐精英"),
-    "Valorant": (r"\bvalorant\b", r"\b瓦(?:罗兰特|洛兰特)\b", r"\b无畏契约\b"),
+    "Valorant": (r"(?<![a-z])valorant(?![a-z])", r"瓦(?:罗兰特|洛兰特)", r"无畏契约"),
     "英雄联盟": (r"\blol\b", r"league\s+of\s+legends", r"英雄联盟"),
 }
 NOISE_WORDS = (
@@ -33,6 +34,7 @@ NOISE_WORDS = (
     "比赛",
     "赛事",
     "赛程",
+    "赛果",
     "结果",
     "比分",
     "一下",
@@ -46,6 +48,7 @@ SEARCH_ALIASES = {
     "lck": ("lck", "league of legends champions korea", "champions korea"),
     "lec": ("lec", "league of legends emea championship"),
     "lcs": ("lcs", "league championship series"),
+    "lcp": ("lcp", "league of legends championship pacific"),
     "blg": ("blg", "bilibili gaming"),
     "tes": ("tes", "top esports"),
     "jdg": ("jdg", "jd gaming", "beijing jdg esports"),
@@ -58,7 +61,7 @@ SEARCH_ALIASES = {
     "gen": ("gen.g", "geng", "gen g"),
     "gen.g": ("gen.g", "geng", "gen g"),
     "hle": ("hle", "hanwha life esports"),
-    "dk": ("dplus kia",),
+    "dk": ("dk", "dplus kia"),
     "bro": ("brion", "hanjin brion"),
 }
 
@@ -74,6 +77,20 @@ class QueryIntent:
     limit: int | None = None
     outcome: str | None = None
     issues: tuple[str, ...] = ()
+
+
+_ABSOLUTE_DATE = re.compile(
+    r"(?<!\d)(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?"
+)
+_ISO_DATE = re.compile(r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)")
+_FUTURE_DAYS = re.compile(r"(?:未来|接下来)\s*(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*天")
+_RECENT_DAYS = re.compile(r"(?:最近|近)\s*(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*天")
+_NEXT_MATCH = ("下一场", "下场比赛", "下场")
+_WEEK_OFFSETS = {"上周": -7, "上星期": -7, "本周": 0, "这周": 0, "下周": 7, "下星期": 7}
+_DAY_OFFSETS = {
+    "前天": -2, "昨天": -1, "昨日": -1, "昨晚": -1,
+    "今天": 0, "今日": 0, "今晚": 0, "明天": 1, "明日": 1, "明晚": 1, "后天": 2,
+}
 
 
 _CHINESE_DIGITS = {
@@ -109,7 +126,7 @@ def _parse_count(value: str) -> int | None:
 
 def understand_query(text: str, now: datetime | None = None) -> QueryIntent:
     now = (now or datetime.now(CHINA_TZ)).astimezone(CHINA_TZ)
-    raw = text.strip()
+    raw = unicodedata.normalize("NFKC", text).strip()
     lowered = raw.casefold()
     issues: list[str] = []
 
@@ -121,11 +138,12 @@ def understand_query(text: str, now: datetime | None = None) -> QueryIntent:
     statuses: set[str] = set()
     if any(word in lowered for word in ("直播", "正在", "进行中", "live", "running")):
         statuses.add("running")
-    if any(word in lowered for word in ("未开始", "即将", "未来", "upcoming", "赛程")):
+    if any(word in lowered for word in ("未开始", "即将", "未来", "upcoming", "接下来")):
         statuses.add("not_started")
-    if any(word in lowered for word in ("已结束", "最近", "过去", "历史", "结果", "比分", "past")):
+    if any(word in lowered for word in ("已结束", "最近", "过去", "历史", "赛果", "结果", "比分", "past")):
         statuses.add("finished")
-    if any(word in lowered for word in ("下一场", "下场", "接下来")):
+    next_match = any(word in lowered for word in _NEXT_MATCH)
+    if next_match:
         statuses.add("not_started")
 
     outcome: str | None = None
@@ -143,112 +161,104 @@ def understand_query(text: str, now: datetime | None = None) -> QueryIntent:
     )
     if limit_match:
         limit = _parse_count(limit_match.group(1))
-    elif "下一场" in lowered or "下场比赛" in lowered:
+    elif next_match:
         limit = 1
 
     start: datetime | None = None
     end: datetime | None = None
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    absolute_date = re.search(
-        r"(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?",
-        lowered,
-    )
-    future_days = re.search(r"(?:未来|接下来)\s*(\d{1,2})\s*天", lowered)
-    recent_days = re.search(r"(?:最近|近)\s*(\d{1,2})\s*天", lowered)
+    absolute_date = _ISO_DATE.search(lowered) or _ABSOLUTE_DATE.search(lowered)
+    future_days = _FUTURE_DAYS.search(lowered)
+    recent_days = _RECENT_DAYS.search(lowered)
     if absolute_date:
-        year = int(absolute_date.group(1) or now.year)
+        year, month, day = absolute_date.groups()
         try:
-            start = datetime(
-                year,
-                int(absolute_date.group(2)),
-                int(absolute_date.group(3)),
-                tzinfo=CHINA_TZ,
-            )
+            start = datetime(int(year or now.year), int(month), int(day), tzinfo=CHINA_TZ)
             end = start + timedelta(days=1)
-        except ValueError:
+        except (OverflowError, ValueError):
+            start = None
             issues.append("日期无效，请检查月份和日期")
     elif future_days:
         start = now
-        end = now + timedelta(days=max(1, min(int(future_days.group(1)), 31)))
+        end = now + timedelta(days=min(_parse_count(future_days.group(1)) or 1, 31))
     elif recent_days:
-        start = now - timedelta(days=max(1, min(int(recent_days.group(1)), 31)))
+        start = now - timedelta(days=min(_parse_count(recent_days.group(1)) or 1, 31))
         end = now
         statuses.add("finished")
-    elif "后天" in lowered:
-        start = day_start + timedelta(days=2)
-        end = start + timedelta(days=1)
-    elif any(word in lowered for word in ("明天", "明日", "明晚")):
-        start = day_start + timedelta(days=1)
-        end = start + timedelta(days=1)
-    elif any(word in lowered for word in ("今天", "今日", "今晚")):
-        start = day_start
-        end = start + timedelta(days=1)
-    elif any(word in lowered for word in ("本周", "这周", "未来7天", "未来七天")):
-        start = now
-        end = now + timedelta(days=7)
+    else:
+        for word, offset in _DAY_OFFSETS.items():
+            if word in lowered:
+                start = day_start + timedelta(days=offset)
+                end = start + timedelta(days=1)
+                break
+        for word, offset in _WEEK_OFFSETS.items():
+            if start is None and word in lowered:
+                start = day_start + timedelta(days=offset - day_start.weekday())
+                end = start + timedelta(days=7)
+                break
 
-    if "running" in statuses and "finished" in statuses:
-        issues.append("查询同时要求“进行中”和“已结束”，请确认需要哪一种状态")
+    if next_match:
+        start = max(start or now, now)
+    if "赛程" in lowered and not statuses and start is None:
+        statuses.add("not_started")
 
-    keyword = _extract_keyword(raw)
-    parts: list[str] = []
-    if games:
-        parts.append("游戏：" + "、".join(sorted(games)))
-    if statuses:
-        status_names = {"running": "进行中", "not_started": "未开始", "finished": "已结束"}
-        parts.append("状态：" + "、".join(status_names[item] for item in sorted(statuses)))
-    if start and end:
-        parts.append(f"时间：{start:%m-%d} 至 {end:%m-%d}")
-    if keyword:
-        parts.append(f"关键词：{keyword}")
-    if limit:
-        parts.append(f"数量：前 {limit} 场")
-    if outcome:
-        parts.append("赛果：胜场" if outcome == "win" else "赛果：负场")
+    if "finished" in statuses and statuses & {"running", "not_started"}:
+        issues.append("查询包含互相冲突的赛事状态，请确认需要哪一种状态")
 
-    return QueryIntent(
+    intent = QueryIntent(
         games=frozenset(games),
         statuses=frozenset(statuses),
         start=start,
         end=end,
-        keyword=keyword,
-        description="；".join(parts) if parts else "全部赛事",
+        keyword=_extract_keyword(raw),
+        description="",
         limit=limit,
         outcome=outcome,
         issues=tuple(issues),
     )
+    return replace(intent, description=describe_intent(intent))
+
+
+def describe_intent(intent: QueryIntent) -> str:
+    parts = []
+    if intent.games:
+        parts.append("、".join(sorted(intent.games)))
+    if intent.statuses:
+        names = {"running": "进行中", "not_started": "未开始", "finished": "已结束"}
+        parts.append("、".join(names[item] for item in sorted(intent.statuses)))
+    if intent.start and intent.end:
+        last = intent.end - timedelta(microseconds=1)
+        date_range = f"{intent.start:%m-%d}" if last.date() == intent.start.date() else (
+            f"{intent.start:%m-%d} 至 {last:%m-%d}"
+        )
+        parts.append(date_range)
+    if intent.keyword:
+        parts.append(intent.keyword)
+    if intent.limit:
+        parts.append(f"前 {intent.limit} 场")
+    if intent.outcome:
+        parts.append("胜场" if intent.outcome == "win" else "负场")
+    return " · ".join(parts) if parts else "全部赛事"
 
 
 def _extract_keyword(raw: str) -> str:
-    keyword = re.sub(r"下一场|下场比赛", " ", raw, flags=re.IGNORECASE)
+    keyword = re.sub("|".join(_NEXT_MATCH), " ", raw)
     keyword = re.sub(
         r"(?:最近|近|前|接下来)?\s*(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*场",
         " ",
         keyword,
         flags=re.IGNORECASE,
     )
-    keyword = re.sub(
-        r"(?:(?:\d{4})\s*年\s*)?\d{1,2}\s*月\s*\d{1,2}\s*[日号]?",
-        " ",
-        keyword,
-    )
-    keyword = re.sub(r"(?:未来|接下来|最近|近)\s*\d{1,2}\s*天", " ", keyword)
+    for pattern in (_ABSOLUTE_DATE, _ISO_DATE, _FUTURE_DAYS, _RECENT_DAYS):
+        keyword = pattern.sub(" ", keyword)
     for patterns in GAME_PATTERNS.values():
         for pattern in patterns:
             keyword = re.sub(pattern, " ", keyword, flags=re.IGNORECASE)
     removals = (
         *NOISE_WORDS,
-        "今天",
-        "今日",
-        "明天",
-        "明日",
-        "明晚",
-        "后天",
-        "今晚",
-        "本周",
-        "这周",
-        "未来7天",
-        "未来七天",
+        *_DAY_OFFSETS,
+        *_WEEK_OFFSETS,
+        "接下来",
         "直播",
         "正在",
         "进行中",
@@ -273,8 +283,9 @@ def _extract_keyword(raw: str) -> str:
         "输的",
     )
     for word in sorted(removals, key=len, reverse=True):
-        keyword = re.sub(re.escape(word), " ", keyword, flags=re.IGNORECASE)
-    keyword = re.sub(r"[，。！？,.!?：:、]+", " ", keyword)
+        pattern = rf"(?<![a-z]){word}(?![a-z])" if word.isascii() else re.escape(word)
+        keyword = re.sub(pattern, " ", keyword, flags=re.IGNORECASE)
+    keyword = re.sub(r"[，。！？,!?：:、]+|(?<!\w)\.|\.(?!\w)", " ", keyword)
     return re.sub(r"\s+", " ", keyword).strip()
 
 
@@ -296,41 +307,68 @@ def query_matches(
             continue
         if intent.end and local_time >= intent.end:
             continue
-        haystack = f"{match.home_team} {match.away_team} {match.league}".casefold()
-        if intent.keyword and not _matches_keyword(intent.keyword, haystack, aliases):
+        fields = (match.home_team, match.away_team, match.league)
+        if intent.keyword and not _matches_keyword(intent.keyword, fields, aliases):
             continue
         if intent.outcome and not _matches_outcome(match, intent, aliases):
             continue
         result.append(match)
 
-    ordered = sorted(
-        result,
-        key=lambda match: (
-            -_relevance_score(match, intent, favorite_teams),
-            match.begin_at.timestamp()
-            if match.status != "finished"
-            else -match.begin_at.timestamp(),
-        ),
-    )
+    if intent.limit and intent.statuses in ({"not_started"}, {"finished"}):
+        ordered = sorted(result, key=lambda match: match.begin_at, reverse="finished" in intent.statuses)
+    else:
+        ordered = sorted(
+            result,
+            key=lambda match: (
+                -_relevance_score(match, intent, favorite_teams),
+                match.begin_at.timestamp() if match.status != "finished" else -match.begin_at.timestamp(),
+            ),
+        )
     return ordered[: intent.limit] if intent.limit else ordered
 
 
 def _matches_keyword(
     keyword: str,
-    haystack: str,
+    fields: tuple[str, ...],
     aliases: Mapping[str, tuple[str, ...]] | None = None,
 ) -> bool:
-    normalized_haystack = _normalize_search_text(haystack)
     aliases = aliases or {}
-    for term in (item for item in re.split(r"\s+", keyword.casefold()) if item):
+    for term in keyword.casefold().split():
         candidates = aliases.get(term, SEARCH_ALIASES.get(term, (term,)))
-        if not any(
-            candidate.casefold() in haystack
-            or _normalize_search_text(candidate) in normalized_haystack
-            for candidate in candidates
-        ):
+        if not any(_field_matches(candidate, field) for candidate in candidates for field in fields):
             return False
     return True
+
+
+def _field_matches(candidate: str, field: str) -> bool:
+    candidate_key, field_key = normalize_entity(candidate), normalize_entity(field)
+    if not candidate_key:
+        return False
+    if candidate_key == field_key:
+        return True
+    if candidate_key.isascii() and len(candidate_key) <= 3:
+        term = re.escape(candidate.casefold())
+        return bool(re.search(rf"(?<![a-z0-9]){term}(?![a-z0-9])", field.casefold()))
+    return candidate_key in field_key
+
+
+def team_score_difference(
+    match: Match, keyword: str, aliases: Mapping[str, tuple[str, ...]] | None
+) -> int | None:
+    if match.status != "finished" or match.home_score is None or match.away_score is None:
+        return None
+    aliases = aliases or {}
+    candidates = {
+        candidate
+        for term in keyword.casefold().split()
+        for candidate in aliases.get(term, SEARCH_ALIASES.get(term, (term,)))
+    }
+    home = any(_field_matches(candidate, match.home_team) for candidate in candidates)
+    away = any(_field_matches(candidate, match.away_team) for candidate in candidates)
+    if home == away:
+        return None
+    difference = match.home_score - match.away_score
+    return difference if home else -difference
 
 
 def _matches_outcome(
@@ -338,40 +376,20 @@ def _matches_outcome(
     intent: QueryIntent,
     aliases: Mapping[str, tuple[str, ...]] | None,
 ) -> bool:
-    if match.status != "finished" or match.home_score is None or match.away_score is None:
-        return False
-    terms = [term for term in re.split(r"\s+", intent.keyword.casefold()) if term]
-    candidates = {
-        _normalize_search_text(candidate)
-        for term in terms
-        for candidate in (aliases or {}).get(term, SEARCH_ALIASES.get(term, (term,)))
-    }
-    home = _normalize_search_text(match.home_team)
-    away = _normalize_search_text(match.away_team)
-    if any(candidate in home or home in candidate for candidate in candidates):
-        won = match.home_score > match.away_score
-    elif any(candidate in away or away in candidate for candidate in candidates):
-        won = match.away_score > match.home_score
-    else:
-        return False
-    return won if intent.outcome == "win" else not won
+    difference = team_score_difference(match, intent.keyword, aliases)
+    return difference is not None and (difference > 0 if intent.outcome == "win" else difference < 0)
 
 
 def _relevance_score(match: Match, intent: QueryIntent, favorite_teams: tuple[str, ...]) -> int:
     score = {"running": 100, "not_started": 60, "finished": 30}.get(match.status, 0)
-    opponents = _normalize_search_text(match.opponents)
-    if any(_normalize_search_text(team) in opponents for team in favorite_teams):
+    opponents = normalize_entity(match.opponents)
+    if any(normalize_entity(team) in opponents for team in favorite_teams):
         score += 25
     if any(
         term in match.league.casefold()
         for term in ("playoff", "final", "major", "world", "masters", "champions")
     ):
         score += 8
-    if intent.keyword and _normalize_search_text(intent.keyword) in opponents:
+    if intent.keyword and normalize_entity(intent.keyword) in opponents:
         score += 30
     return score
-
-
-def _normalize_search_text(value: str) -> str:
-    normalized = unicodedata.normalize("NFKC", value).casefold()
-    return re.sub(r"[^\w\u4e00-\u9fff]+", "", normalized)

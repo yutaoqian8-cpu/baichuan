@@ -4,39 +4,40 @@ from collections import Counter
 from datetime import datetime
 
 from core.pandascore import Match
+from features.query_agent import CHINA_TZ
 
 
 def build_daily_report(matches: list[Match], source: str) -> str:
-    generated_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z")
+    generated_at = datetime.now(CHINA_TZ).strftime("%Y-%m-%d %H:%M") + "（北京时间）"
     if not matches:
         return (
-            "## 今日电竞数据简报\n\n"
-            "当前筛选条件下没有比赛。调整左侧筛选条件后即可重新生成。\n\n"
+            "## 赛事简报\n\n"
+            "当前筛选条件下没有比赛。切换日期或赛事范围后可重新查看。\n\n"
             f"> 数据源：{source} · 生成于 {generated_at}"
         )
 
-    leagues = Counter(match.league for match in matches if match.league)
+    leagues = Counter(match.league_name or match.league for match in matches)
     teams = Counter(
         team
         for match in matches
         for team in (match.home_team, match.away_team)
-        if team and team != "TBD"
+        if team and team not in {"待定", "TBD"}
     )
-    recent = sorted(matches, key=lambda item: item.begin_at, reverse=True)[:5]
+    recent = matches[:5]
     lines = [
-        "## 今日电竞数据简报",
+        "## 赛事简报",
         "",
         f"- 当前结果包含 **{len(matches)}** 场比赛、**{len(leagues)}** 个赛事。",
         f"- 最活跃赛事：**{leagues.most_common(1)[0][0]}**" if leagues else "- 暂无赛事分类。",
         f"- 出现频率最高的战队：**{teams.most_common(1)[0][0]}**" if teams else "- 暂无战队统计。",
         "",
-        "### 最近比赛",
+        "### 比赛摘录",
         "",
     ]
     for match in recent:
         score = f"（{match.score}）" if match.score else ""
         lines.append(
-            f"- {match.begin_at.astimezone():%m-%d %H:%M} · "
+            f"- {match.begin_at.astimezone(CHINA_TZ):%m-%d %H:%M} · "
             f"**{match.opponents}** {score} · {match.league}"
         )
     lines.extend(["", f"> 数据源：{source} · 生成于 {generated_at}"])

@@ -1,11 +1,14 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import pytest
+import requests
 
 from core.agent import ArenaScheduleAgent
 from core.entities import EntityIndex
 from core.pandascore import EsportsDataClient, _parse_match, is_mainstream_match
+from features.daily_report import build_daily_report
 from core.storage import MatchCache
 from features.calendar_export import matches_to_ics
 from features.query_agent import query_matches, understand_query
@@ -61,7 +64,7 @@ def test_query_filters_wrong_game():
 def test_query_understands_next_match_and_limit():
     match = sample_match()
     assert match is not None
-    intent = understand_query("BLG 下一场比赛")
+    intent = understand_query("BLG 下一场比赛", now=match.begin_at - timedelta(days=1))
     assert intent.statuses == frozenset({"not_started"})
     assert intent.keyword == "BLG"
     assert intent.limit == 1
@@ -279,3 +282,119 @@ def test_mainstream_cs2_scope():
     local_match = match.__class__(**{**match.__dict__, "league": "Local Weekend Cup"})
     assert is_mainstream_match(major_match)
     assert not is_mainstream_match(local_match)
+
+
+def test_next_and_recent_queries_follow_time_over_event_importance():
+    later = sample_match()
+    assert later is not None
+    earlier = replace(later, id="8", begin_at=later.begin_at - timedelta(days=1))
+    later = replace(later, league="LPL · Finals")
+    now = earlier.begin_at - timedelta(hours=1)
+    assert query_matches([later, earlier], understand_query("BLG 下一场", now=now)) == [earlier]
+    assert query_matches([earlier, later], understand_query("BLG 下一场", now=later.begin_at)) == [later]
+
+    previous = replace(later, status="finished")
+    older_final = replace(earlier, status="finished", league="LPL · Finals")
+    assert query_matches(
+        [older_final, previous], understand_query("BLG 最近一场", now=later.begin_at)
+    ) == [previous]
+
+
+def test_date_queries_use_actual_beijing_calendar_and_keep_completed_matches():
+    now = datetime(2026, 7, 30, 17, tzinfo=UTC)
+    week = understand_query("本周无畏契约赛程", now=now)
+    assert week.start is not None and week.end is not None
+    assert week.start.isoformat() == "2026-07-27T00:00:00+08:00"
+    assert week.end.isoformat() == "2026-08-03T00:00:00+08:00"
+    assert week.games == {"Valorant"} and week.keyword == ""
+
+    match = sample_match()
+    assert match is not None
+    finished = replace(match, status="finished")
+    explicit = understand_query("2026-07-28 LPL 赛程", now=now)
+    assert query_matches([finished], explicit) == [finished]
+    assert understand_query("2026-02-30 LPL", now=now).issues
+    assert understand_query("未来七天 LPL", now=now).keyword == "LPL"
+
+
+def test_draw_is_not_a_loss_and_short_aliases_do_not_match_inside_names():
+    match = sample_match()
+    assert match is not None
+    draw = replace(match, status="finished", home_score=1, away_score=1)
+    assert query_matches([draw], understand_query("BLG 只看输了的")) == []
+    unrelated = replace(match, league="LCS", home_team="SENTTES", away_team="T1")
+    assert query_matches([unrelated], understand_query("TES")) == []
+
+
+def test_client_includes_secondary_events_and_accepts_empty_seasons():
+    client = EsportsDataClient("test")
+    data = [{
+        "id": 8,
+        "begin_at": "2026-07-28T12:00:00Z",
+        "league": {"name": "Prime League"},
+    }]
+    with patch.object(client, "_get_matches", return_value=data) as fetch:
+        matches = client.fetch_matches(now=datetime(2026, 7, 27, tzinfo=UTC))
+    assert any(match.game == "英雄联盟" and not is_mainstream_match(match) for match in matches)
+    assert len(matches) == 3
+    past = next(call for call in fetch.call_args_list if call.args[1] == "past")
+    lower, upper = past.kwargs["date_window"]
+    assert upper - lower == timedelta(days=30)
+    with patch.object(client, "_get_matches", return_value=[]):
+        assert client.fetch_matches() == []
+
+
+def test_later_page_error_keeps_results_and_reports_gap():
+    class FakeResponse:
+        links = {"next": {"url": "page-2"}}
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return [{"id": 1}]
+
+    client = EsportsDataClient("test")
+    warnings = []
+    with patch.object(client.session, "get", side_effect=[FakeResponse(), requests.Timeout()]):
+        data = client._get_matches("lol", "upcoming", warnings=warnings)
+    assert data == [{"id": 1}]
+    assert "第 2 页" in warnings[0]
+
+
+def test_rescheduled_match_has_new_time_without_pre_match_score():
+    match = _parse_match(
+        {
+            "id": 8, "status": "not_started",
+            "begin_at": "2026-07-28T11:00:00Z", "scheduled_at": "2026-07-28T12:00:00Z",
+            "league": {"name": "LPL"}, "serie": {"full_name": "2026"},
+            "tournament": {"name": "Playoffs"}, "rescheduled": True,
+            "opponents": [
+                {"opponent": {"id": 1, "name": "BLG"}},
+                {"opponent": {"id": 2, "name": "TES"}},
+            ],
+            "results": [{"team_id": 1, "score": 0}, {"team_id": 2, "score": 0}],
+        },
+        "英雄联盟",
+        "not_started",
+    )
+    assert match is not None
+    assert match.begin_at.hour == 12 and match.rescheduled
+    assert match.score is None
+    assert (match.league_name, match.series, match.stage) == ("LPL", "2026", "Playoffs")
+    assert "07-28 20:00" in build_daily_report([match], "PandaScore")
+
+
+def test_follow_up_replaces_game_for_ambiguous_team():
+    sample = sample_match()
+    assert sample is not None
+    shared = [replace(sample, game=g, home_team="Phoenix") for g in ("CS2", "Valorant")]
+    agent = ArenaScheduleAgent()
+    answer = agent.answer("Phoenix 比赛", shared)
+    assert answer.clarification is not None
+    refined = agent.answer(
+        next(query for query in answer.clarification.queries if "CS2" in query),
+        shared,
+        context=answer.context,
+    )
+    assert len(refined.matches) == 1 and refined.matches[0].game == "CS2"
