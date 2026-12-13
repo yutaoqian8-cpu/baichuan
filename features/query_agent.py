@@ -5,12 +5,11 @@ import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
+from core.domain import CHINA_TZ as CHINA_TZ
+from core.domain import Match
 from core.entities import normalize_entity
-from core.pandascore import Match
 
-CHINA_TZ = ZoneInfo("Asia/Shanghai")
 GAME_PATTERNS = {
     "CS2": (r"\bcs\s*2\b", r"\bcsgo\b", r"反恐精英"),
     "Valorant": (r"(?<![a-z])valorant(?![a-z])", r"瓦(?:罗兰特|洛兰特)", r"无畏契约"),
@@ -79,17 +78,24 @@ class QueryIntent:
     issues: tuple[str, ...] = ()
 
 
-_ABSOLUTE_DATE = re.compile(
-    r"(?<!\d)(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?"
-)
+_ABSOLUTE_DATE = re.compile(r"(?<!\d)(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?")
 _ISO_DATE = re.compile(r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)")
 _FUTURE_DAYS = re.compile(r"(?:未来|接下来)\s*(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*天")
 _RECENT_DAYS = re.compile(r"(?:最近|近)\s*(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*天")
 _NEXT_MATCH = ("下一场", "下场比赛", "下场")
 _WEEK_OFFSETS = {"上周": -7, "上星期": -7, "本周": 0, "这周": 0, "下周": 7, "下星期": 7}
 _DAY_OFFSETS = {
-    "前天": -2, "昨天": -1, "昨日": -1, "昨晚": -1,
-    "今天": 0, "今日": 0, "今晚": 0, "明天": 1, "明日": 1, "明晚": 1, "后天": 2,
+    "前天": -2,
+    "昨天": -1,
+    "昨日": -1,
+    "昨晚": -1,
+    "今天": 0,
+    "今日": 0,
+    "今晚": 0,
+    "明天": 1,
+    "明日": 1,
+    "明晚": 1,
+    "后天": 2,
 }
 
 
@@ -140,7 +146,10 @@ def understand_query(text: str, now: datetime | None = None) -> QueryIntent:
         statuses.add("running")
     if any(word in lowered for word in ("未开始", "即将", "未来", "upcoming", "接下来")):
         statuses.add("not_started")
-    if any(word in lowered for word in ("已结束", "最近", "过去", "历史", "赛果", "结果", "比分", "past")):
+    if any(
+        word in lowered
+        for word in ("已结束", "最近", "过去", "历史", "赛果", "结果", "比分", "past")
+    ):
         statuses.add("finished")
     next_match = any(word in lowered for word in _NEXT_MATCH)
     if next_match:
@@ -228,8 +237,10 @@ def describe_intent(intent: QueryIntent) -> str:
         parts.append("、".join(names[item] for item in sorted(intent.statuses)))
     if intent.start and intent.end:
         last = intent.end - timedelta(microseconds=1)
-        date_range = f"{intent.start:%m-%d}" if last.date() == intent.start.date() else (
-            f"{intent.start:%m-%d} 至 {last:%m-%d}"
+        date_range = (
+            f"{intent.start:%m-%d}"
+            if last.date() == intent.start.date()
+            else (f"{intent.start:%m-%d} 至 {last:%m-%d}")
         )
         parts.append(date_range)
     if intent.keyword:
@@ -249,8 +260,8 @@ def _extract_keyword(raw: str) -> str:
         keyword,
         flags=re.IGNORECASE,
     )
-    for pattern in (_ABSOLUTE_DATE, _ISO_DATE, _FUTURE_DAYS, _RECENT_DAYS):
-        keyword = pattern.sub(" ", keyword)
+    for date_pattern in (_ABSOLUTE_DATE, _ISO_DATE, _FUTURE_DAYS, _RECENT_DAYS):
+        keyword = date_pattern.sub(" ", keyword)
     for patterns in GAME_PATTERNS.values():
         for pattern in patterns:
             keyword = re.sub(pattern, " ", keyword, flags=re.IGNORECASE)
@@ -315,13 +326,17 @@ def query_matches(
         result.append(match)
 
     if intent.limit and intent.statuses in ({"not_started"}, {"finished"}):
-        ordered = sorted(result, key=lambda match: match.begin_at, reverse="finished" in intent.statuses)
+        ordered = sorted(
+            result, key=lambda match: match.begin_at, reverse="finished" in intent.statuses
+        )
     else:
         ordered = sorted(
             result,
             key=lambda match: (
                 -_relevance_score(match, intent, favorite_teams),
-                match.begin_at.timestamp() if match.status != "finished" else -match.begin_at.timestamp(),
+                match.begin_at.timestamp()
+                if match.status != "finished"
+                else -match.begin_at.timestamp(),
             ),
         )
     return ordered[: intent.limit] if intent.limit else ordered
@@ -335,7 +350,9 @@ def _matches_keyword(
     aliases = aliases or {}
     for term in keyword.casefold().split():
         candidates = aliases.get(term, SEARCH_ALIASES.get(term, (term,)))
-        if not any(_field_matches(candidate, field) for candidate in candidates for field in fields):
+        if not any(
+            _field_matches(candidate, field) for candidate in candidates for field in fields
+        ):
             return False
     return True
 
@@ -377,7 +394,9 @@ def _matches_outcome(
     aliases: Mapping[str, tuple[str, ...]] | None,
 ) -> bool:
     difference = team_score_difference(match, intent.keyword, aliases)
-    return difference is not None and (difference > 0 if intent.outcome == "win" else difference < 0)
+    return difference is not None and (
+        difference > 0 if intent.outcome == "win" else difference < 0
+    )
 
 
 def _relevance_score(match: Match, intent: QueryIntent, favorite_teams: tuple[str, ...]) -> int:

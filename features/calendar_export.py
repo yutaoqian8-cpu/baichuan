@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, timedelta
 
-from core.pandascore import Match
+from core.domain import Match
 
 
 def matches_to_ics(matches: list[Match]) -> bytes:

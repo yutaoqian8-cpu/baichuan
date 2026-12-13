@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from core.pandascore import Match
-from features.query_agent import CHINA_TZ
+from core.domain import CHINA_TZ, Match
 
 STATUS_NAMES = {
     "running": "进行中",
