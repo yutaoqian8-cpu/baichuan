@@ -4,20 +4,14 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from core.pandascore import Match
-
-
-@dataclass(frozen=True)
-class CacheSnapshot:
-    matches: tuple[Match, ...]
-    fetched_at: datetime
-    stale: bool
+from core.domain import Match
+from core.sync import CacheSnapshot as CacheSnapshot
 
 
 class MatchCache:
@@ -59,7 +53,7 @@ class MatchCache:
             if not isinstance(payload, dict) or payload.get("version") != 1:
                 return None
             fetched_at = datetime.fromisoformat(payload["fetched_at"])
-            if fetched_at.tzinfo is None:
+            if fetched_at.tzinfo is None or not isinstance(payload["matches"], list):
                 return None
             matches = tuple(_deserialize_match(item) for item in payload["matches"])
         except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
@@ -96,3 +90,18 @@ def _deserialize_match(data: dict[str, Any]) -> Match:
         stage=data.get("stage"),
         rescheduled=data.get("rescheduled", False),
     )
+
+
+class MemoryCache:
+    """Keep a visitor's last complete schedule in their own session."""
+
+    def __init__(self) -> None:
+        self.snapshot: CacheSnapshot | None = None
+
+    def save(self, matches: list[Match], fetched_at: datetime) -> None:
+        self.snapshot = CacheSnapshot(tuple(matches), fetched_at, False)
+
+    def load(self, now: datetime) -> CacheSnapshot | None:
+        if self.snapshot is None:
+            return None
+        return replace(self.snapshot, stale=now - self.snapshot.fetched_at > timedelta(minutes=15))
