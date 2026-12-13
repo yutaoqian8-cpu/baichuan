@@ -8,9 +8,9 @@ import requests
 from core.agent import ArenaScheduleAgent
 from core.entities import EntityIndex
 from core.pandascore import EsportsDataClient, _parse_match, is_mainstream_match
-from features.daily_report import build_daily_report
 from core.storage import MatchCache
 from features.calendar_export import matches_to_ics
+from features.daily_report import build_daily_report
 from features.query_agent import query_matches, understand_query
 
 
@@ -291,7 +291,9 @@ def test_next_and_recent_queries_follow_time_over_event_importance():
     later = replace(later, league="LPL · Finals")
     now = earlier.begin_at - timedelta(hours=1)
     assert query_matches([later, earlier], understand_query("BLG 下一场", now=now)) == [earlier]
-    assert query_matches([earlier, later], understand_query("BLG 下一场", now=later.begin_at)) == [later]
+    assert query_matches([earlier, later], understand_query("BLG 下一场", now=later.begin_at)) == [
+        later
+    ]
 
     previous = replace(later, status="finished")
     older_final = replace(earlier, status="finished", league="LPL · Finals")
@@ -328,11 +330,13 @@ def test_draw_is_not_a_loss_and_short_aliases_do_not_match_inside_names():
 
 def test_client_includes_secondary_events_and_accepts_empty_seasons():
     client = EsportsDataClient("test")
-    data = [{
-        "id": 8,
-        "begin_at": "2026-07-28T12:00:00Z",
-        "league": {"name": "Prime League"},
-    }]
+    data = [
+        {
+            "id": 8,
+            "begin_at": "2026-07-28T12:00:00Z",
+            "league": {"name": "Prime League"},
+        }
+    ]
     with patch.object(client, "_get_matches", return_value=data) as fetch:
         matches = client.fetch_matches(now=datetime(2026, 7, 27, tzinfo=UTC))
     assert any(match.game == "英雄联盟" and not is_mainstream_match(match) for match in matches)
@@ -365,10 +369,14 @@ def test_later_page_error_keeps_results_and_reports_gap():
 def test_rescheduled_match_has_new_time_without_pre_match_score():
     match = _parse_match(
         {
-            "id": 8, "status": "not_started",
-            "begin_at": "2026-07-28T11:00:00Z", "scheduled_at": "2026-07-28T12:00:00Z",
-            "league": {"name": "LPL"}, "serie": {"full_name": "2026"},
-            "tournament": {"name": "Playoffs"}, "rescheduled": True,
+            "id": 8,
+            "status": "not_started",
+            "begin_at": "2026-07-28T11:00:00Z",
+            "scheduled_at": "2026-07-28T12:00:00Z",
+            "league": {"name": "LPL"},
+            "serie": {"full_name": "2026"},
+            "tournament": {"name": "Playoffs"},
+            "rescheduled": True,
             "opponents": [
                 {"opponent": {"id": 1, "name": "BLG"}},
                 {"opponent": {"id": 2, "name": "TES"}},
