@@ -7,10 +7,9 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Protocol
 
+from core.domain import CHINA_TZ, Match
 from core.entities import EntityIndex
-from core.pandascore import Match
 from features.query_agent import (
-    CHINA_TZ,
     SEARCH_ALIASES,
     QueryIntent,
     describe_intent,
@@ -123,7 +122,10 @@ class ArenaScheduleAgent:
                 clarification=Clarification(
                     "你想查询哪一个？",
                     options,
-                    tuple(f"换成 {candidate.game} {candidate.name}" for candidate in resolution.ambiguous),
+                    tuple(
+                        f"换成 {candidate.game} {candidate.name}"
+                        for candidate in resolution.ambiguous
+                    ),
                 ),
                 context=current_context,
                 confidence=0.55,

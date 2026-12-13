@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
-from core.pandascore import Match
+from core.domain import Match
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,21 @@ class EntityResolution:
     aliases: Mapping[str, tuple[str, ...]]
     ambiguous: tuple[EntityCandidate, ...] = ()
     corrected_terms: tuple[str, ...] = ()
+
+
+def team_names(matches: Iterable[Match]) -> tuple[str, ...]:
+    """Collect sidebar options without constructing the full alias index."""
+    return tuple(
+        sorted(
+            {
+                name
+                for match in matches
+                for name in (match.home_team, match.away_team)
+                if name and name not in {"待定", "TBD", "未标注赛事"}
+            },
+            key=str.casefold,
+        )
+    )
 
 
 class EntityIndex:

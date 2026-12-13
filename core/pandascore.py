@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import re
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
@@ -10,12 +8,17 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from core.competitions import is_mainstream_match as is_mainstream_match
+from core.domain import PAST_DAYS as PAST_DAYS
+from core.domain import UPCOMING_DAYS as UPCOMING_DAYS
+from core.domain import Match as Match
+from core.sync import DataSourceError as DataSourceError
+from core.sync import Feed
+
 PANDASCORE_API = "https://api.pandascore.co"
 DEFAULT_TIMEOUT = 10
 PAGE_SIZE = 100
 MAX_PAGES_PER_ENDPOINT = 10
-PAST_DAYS = 30
-UPCOMING_DAYS = 30
 GAME_ENDPOINTS = {
     "CS2": "csgo",
     "Valorant": "valorant",
@@ -34,104 +37,6 @@ STATUS_ALIASES = {
     "past": "finished",
     "completed": "finished",
 }
-MAINSTREAM_ALLOWLIST = {
-    "英雄联盟": (
-        "lpl",
-        "league of legends pro league",
-        "lck",
-        "champions korea",
-        "lec",
-        "emea championship",
-        "lcs",
-        "league championship series",
-        "league of the americas",
-        "league of legends championship pacific",
-        "lta",
-        "lcp",
-        "mid-season invitational",
-        "msi",
-        "world championship",
-        "worlds",
-        "first stand",
-    ),
-    "Valorant": (
-        "valorant champions tour",
-        "vct",
-        "valorant masters",
-        "valorant champions",
-    ),
-    "CS2": (
-        "major",
-        "intel extreme masters",
-        "iem",
-        "esl pro league",
-        "esl",
-        "blast",
-        "pgl",
-        "starladder",
-        "star ladder",
-        "esports world cup",
-        "ewc",
-    ),
-}
-MAINSTREAM_BLOCKLIST = {
-    "英雄联盟": (
-        "challenger",
-        "academy",
-        "development",
-        "ldl",
-        "emea masters",
-    ),
-    "Valorant": (
-        "challengers",
-        "game changers",
-        "ascension",
-        "collegiate",
-        "academy",
-    ),
-    "CS2": (
-        "academy",
-        "regional",
-        "open qualifier",
-    ),
-}
-
-
-class DataSourceError(RuntimeError):
-    """Raised when PandaScore cannot provide usable real match data."""
-
-    def __init__(self, message: str, *, code: str = "unavailable") -> None:
-        super().__init__(message)
-        self.code = code
-
-
-@dataclass(frozen=True)
-class Match:
-    id: str
-    game: str
-    league: str
-    home_team: str
-    away_team: str
-    begin_at: datetime
-    status: str
-    home_score: int | None = None
-    away_score: int | None = None
-    best_of: int | None = None
-    stream_url: str | None = None
-    league_name: str | None = None
-    series: str | None = None
-    stage: str | None = None
-    rescheduled: bool = False
-
-    @property
-    def opponents(self) -> str:
-        return f"{self.home_team} vs {self.away_team}"
-
-    @property
-    def score(self) -> str | None:
-        if self.home_score is None or self.away_score is None:
-            return None
-        return f"{self.home_score} : {self.away_score}"
 
 
 class EsportsDataClient:
@@ -154,9 +59,13 @@ class EsportsDataClient:
         self.session.headers.update(
             {
                 "Authorization": f"Bearer {self.token}",
-                "User-Agent": "ArenaSchedule/5.1",
+                "User-Agent": "ArenaSchedule/6.0",
             }
         )
+
+    def fetch(self, *, now: datetime) -> Feed:
+        matches = self.fetch_matches(now=now)
+        return Feed(tuple(matches), "PandaScore 实时数据", self.warnings)
 
     def fetch_matches(self, *, now: datetime | None = None) -> list[Match]:
         matches: dict[tuple[str, str], Match] = {}
@@ -191,15 +100,22 @@ class EsportsDataClient:
 
                 successful_endpoints += 1
                 errors.extend(f"{label}：{warning}" for warning in endpoint_warnings)
+                invalid = 0
                 for raw in payload:
                     if not isinstance(raw, dict):
+                        invalid += 1
                         continue
                     try:
                         match = _parse_match(raw, game_name, normalized_status)
-                    except (AttributeError, KeyError, TypeError, ValueError):
+                    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                        invalid += 1
                         continue
                     if match is not None:
                         matches[match.game, match.id] = match
+                    elif str(raw.get("status")).casefold() not in {"canceled", "cancelled"}:
+                        invalid += 1
+                if invalid:
+                    errors.append(f"{label}：跳过 {invalid} 条格式异常的赛事记录")
 
         if not successful_endpoints:
             code = error_codes[0]
@@ -220,8 +136,7 @@ class EsportsDataClient:
         params: dict[str, str | int] = {"sort": sort, "page[size]": PAGE_SIZE}
         if date_window:
             params["range[begin_at]"] = ",".join(
-                bound.isoformat(timespec="seconds").replace("+00:00", "Z")
-                for bound in date_window
+                bound.isoformat(timespec="seconds").replace("+00:00", "Z") for bound in date_window
             )
         collected: list[dict[str, Any]] = []
         for page_number in range(1, MAX_PAGES_PER_ENDPOINT + 1):
@@ -238,7 +153,9 @@ class EsportsDataClient:
             except (requests.RequestException, ValueError) as exc:
                 if not collected or warnings is None or _request_error_code(exc) == "unauthorized":
                     raise
-                warnings.append(f"第 {page_number} 页读取失败，{_error_message(_request_error_code(exc))}")
+                warnings.append(
+                    f"第 {page_number} 页读取失败，{_error_message(_request_error_code(exc))}"
+                )
                 return collected
             collected.extend(payload)
 
@@ -289,19 +206,6 @@ def _error_message(code: str) -> str:
         "rate_limited": "PandaScore 请求频率已达上限",
         "network": "暂时无法连接 PandaScore",
     }.get(code, "PandaScore 接口暂不可用")
-
-
-def is_mainstream_match(match: Match) -> bool:
-    """Identify main circuits and international events for the default filter."""
-    competition = match.league.casefold()
-    blocked = MAINSTREAM_BLOCKLIST.get(match.game, ())
-    if any(term in competition for term in blocked):
-        return False
-    allowed = MAINSTREAM_ALLOWLIST.get(match.game, ())
-    return any(
-        re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", competition)
-        for term in allowed
-    )
 
 
 def _parse_datetime(value: Any) -> datetime:

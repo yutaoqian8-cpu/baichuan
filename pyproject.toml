@@ -1,5 +1,6 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-ra"
 
 [tool.ruff]
@@ -12,7 +13,7 @@ ignore = ["E501"]
 
 [tool.mypy]
 python_version = "3.11"
-files = ["core", "features"]
+files = ["core", "features", "ui", "app.py"]
 check_untyped_defs = true
 disallow_untyped_defs = true
 no_implicit_optional = true

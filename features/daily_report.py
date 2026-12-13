@@ -3,8 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import datetime
 
-from core.pandascore import Match
-from features.query_agent import CHINA_TZ
+from core.domain import CHINA_TZ, Match
 
 
 def build_daily_report(matches: list[Match], source: str) -> str:

@@ -1,6 +1,6 @@
-# ArenaSchedule v5.1
+# ArenaSchedule v6.0
 
-一个查询 **CS2、Valorant 和英雄联盟**真实职业赛事的 Streamlit 智能助手。
+ArenaSchedule 使用 Streamlit 展示 **CS2、Valorant 和英雄联盟**职业赛事。v6.0 延续 v5.1 的北京时间赛历和多轮查询，部署入口仍为 `app.py`，支持 Python 3.11 及以上版本。
 
 ## 核心能力
 
@@ -37,22 +37,31 @@ python -m venv .venv
 pip install -r requirements.txt
 New-Item -ItemType Directory -Force .streamlit
 Copy-Item secrets.toml.example .streamlit\secrets.toml
-python -m streamlit run app.py
 ```
 
-然后在 `.streamlit/secrets.toml` 中填入真实 Token。
+在 `.streamlit/secrets.toml` 中填入真实 Token，或设置环境变量 `PANDASCORE_TOKEN`，然后运行 `python -m streamlit run app.py`。
 
-## 代码结构
+## 从 v5.1 升级
 
-```text
-core/agent.py          多轮对话、澄清和回答生成
-core/entities.py       动态战队与联赛识别
-core/pandascore.py     API 请求、重试与数据规范化
-core/storage.py        不含凭据的本地降级缓存
-features/query_agent.py  中文意图解析、过滤与相关性排序
-features/calendar_export.py  日历提醒导出
-app.py                 Streamlit 页面和会话交互
-```
+- 保留原来的启动命令、密钥名和部署方式。服务端继续读取 `.cache/matches.json` 的 v1 格式。
+- 使用服务器配置的 Token 时，完整快照写入本地文件。访客手动输入的 Token 只使用当前会话的内存缓存，切换 Token 后清除上一份个人数据。重启会话后需重新获取。
+- 分页失败、达到页数上限或记录格式异常时，展示可用比赛和缺口提示，保留上次完整快照。遇到网络故障或限流时，显示带原时间戳的缓存。鉴权失败会明确报错。磁盘写入失败时，仍可查看本次结果。
+- 同步结果复用 5 分钟，点击刷新可提前重新获取。筛选变化会重新计算当前追问，查询次数只统计主动提交。
+
+## 各模块的职责
+
+| 模块 | 职责 |
+| --- | --- |
+| `app.py` | 读取配置，选择数据源和缓存，启动 Streamlit |
+| `ui/page.py`、`ui/cards.py` | 页面交互、分页、赛事卡片、查询反馈与导出按钮 |
+| `core/domain.py`、`core/competitions.py` | 比赛模型、时区、时间窗口和重点赛事规则 |
+| `core/sync.py` | 定义数据源与快照接口，处理数据缺口和故障回退 |
+| `core/pandascore.py`、`core/storage.py` | 实现 PandaScore 请求、数据转换、文件与会话缓存 |
+| `core/schedule.py` | 赛历视图、筛选、上下文重放、历史与指标 |
+| `core/agent.py`、`core/entities.py`、`features/query_agent.py` | 理解中文查询、识别实体、澄清歧义和生成回答 |
+| `features/analytics.py`、`features/calendar_export.py`、`features/daily_report.py` | 表格、日历提醒与简报 |
+
+新增数据源时，实现 `MatchSource.fetch(*, now)`，将赛事规范为带时区的 `Match`，返回 `Feed`。部分数据缺失时填写 `warnings`，整体失败时抛出 `DataSourceError`。在 `app.py` 中接入数据源、支持的游戏和凭据配置。可用 `tests/test_sync.py` 的 `FixtureSource` 验证接口。
 
 ## 测试与质量检查
 
